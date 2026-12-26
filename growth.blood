@@ -4,6 +4,7 @@ namespace eco
 
 @derive(Copy)
 priv struct Group {
+    inner: u64
     wide: bool
     spatial: bool
     places: u64
@@ -29,6 +30,8 @@ priv struct Colony {
     saved: u64
     layers: Vec<Layer>
     epoch: u64
+    tour: bool
+    band: u64
     joins: u64
     groups: Vec<Group>
     archive: Vec<Member>
@@ -46,12 +49,12 @@ priv struct Colony {
 }
 
 priv fn unit(due: u64) -> Group {
-    Group { wide: false, spatial: false, places: 0, mass: 1.0, start: 0, count: 0, depth: 0, due: due }
+    Group { inner: 4, wide: false, spatial: false, places: 0, mass: 1.0, start: 0, count: 0, depth: 0, due: due }
 }
 
 priv fn colony() -> Colony {
     Colony {
-        saved: 0, layers: [], epoch: 0, joins: 0, groups: Vec.filled<Group>(PARTICLES, unit(0)), archive: []
+        tour: false, band: 4, saved: 0, layers: [], epoch: 0, joins: 0, groups: Vec.filled<Group>(PARTICLES, unit(0)), archive: []
         level: 0, zoom: 88.0, cx: 0.0, cy: 0.0, mx: 0.0, my: 0.0
         held: false, pan: false, auto_fit: true, decades: 0, population: 3.0
     }
@@ -163,6 +166,7 @@ priv fn pack(mut s: FastSim, mut a: Colony, widen: bool) {
                 a.archive[j].u = a.archive[j].u * scale - m.u
                 a.archive[j].v = a.archive[j].v * scale - m.v
             }
+            m.group.inner = 4
             m.group.wide = false
             m.group.spatial = true
             m.group.places = 0
@@ -350,11 +354,11 @@ priv fn zoom_at(mut s: FastSim, mut a: Colony, factor: f64) {
     a.zoom = std.num.clamp(a.zoom * factor, 0.5, 190.0)
     a.cx += a.mx * (1.0 / before - 1.0 / a.zoom)
     a.cy += a.my * (1.0 / before - 1.0 / a.zoom)
-    if factor < 1.0 && a.zoom < 40.0 && a.layers.len() > 0 {
+    if factor < 1.0 && a.zoom < (if a.band == 4 { 40.0 } else { 18.0 }) && a.layers.len() > 0 {
         leave(mut s, mut a)
         return
     }
-    if a.zoom < 10.0 && s.n > 1 { pack(mut s, mut a, true) }
+    if a.band == 4 && a.zoom < 10.0 && s.n > 1 { pack(mut s, mut a, true) }
     if factor > 1.0 && a.zoom > 22.0 && a.level > 0 {
         unfold(mut s, mut a)
     } else if factor > 1.0 && a.zoom > 160.0 {
@@ -390,17 +394,17 @@ priv fn estimate(mass: f64, decades: u64) -> (u64, u64) {
     (n.to_u64(), e)
 }
 
-priv fn grow_bench(steps: u64, seed: u64, power: u64) -> u8 needs { std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+priv fn grow_bench(steps: u64, seed: u64, power: u64, band: u64) -> u8 needs { std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
     let s = seeded(PARTICLES, BALL_R, seed)
     let a = colony()
-    magnitude(mut s, mut a, power)
+    scale_start(mut s, mut a, band, power)
     let timer = std.time.Timer.start()
     let worst: u64 = 0
     let join_peak: u64 = 0
     for _i in 0..steps {
         let then = std.time.Timer.elapsed_ns(timer)
         let before = a.joins
-        grow(mut s, mut a)
+        advance_view(mut s, mut a)
         let ns = std.time.Timer.elapsed_ns(timer) - then
         worst = std.num.max(worst, ns)
         if a.joins > before { join_peak = std.num.max(join_peak, ns) }
@@ -414,14 +418,14 @@ priv fn grow_bench(steps: u64, seed: u64, power: u64) -> u8 needs { std.sys.Stdi
         if p.q < 0.40 && s.life[p.i].parent != p.j && s.life[p.j].parent != p.i { close += 1 }
     }
     let (total, digits) = estimate(mass, a.decades)
-    std.sys.Stdio.write_out("grow steps=$steps population=${total}e${digits} active=${s.n} joins=${a.joins} peak_us=${worst / 1000} join_peak_us=${join_peak / 1000} level=${a.level} close=$close fights=${s.fights} bonds=${s.bonds} meals=${s.meals} zoom=${a.zoom.to_u64()}\n")?
+    std.sys.Stdio.write_out("grow band=$band steps=$steps population=${total}e${digits} active=${s.n} joins=${a.joins} peak_us=${worst / 1000} join_peak_us=${join_peak / 1000} level=${a.level} close=$close fights=${s.fights} bonds=${s.bonds} meals=${s.meals} zoom=${a.zoom.to_u64()}\n")?
     if std.f64.abs(a.population - mass) < 0.000000001 * mass && s.n <= PARTICLES { 0 } else { 4 }
 }
 
 priv fn gesture(mut s: FastSim, mut a: Colony, ev: ui.engine.HostEvent) -> bool {
     if ev.kind == ui.engine.EV_UP || ev.kind == ui.engine.EV_BLUR {
         let moved = a.pan && ev.kind == ui.engine.EV_UP
-        if moved {
+        if moved && a.band == 4 {
             for i in 0..s.n {
                 if a.groups[i].spatial {
                     refine(mut s, mut a, false)

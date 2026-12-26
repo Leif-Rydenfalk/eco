@@ -69,6 +69,7 @@ priv fn collide(mut s: FastSim, mut a: Colony) {
         m.group.mass = total
         m.group.places = 0
         m.group.spatial = false
+        m.group.inner = 4
         m.group.wide = false
         m.group.count = 2
         m.group.depth = a.level

@@ -170,3 +170,35 @@ lineages. Generation is the deepest surviving generation. The selfie writes
 available separately via `blood run eco.basin.main`.
 
 [MIT license](LICENSE). External dependencies retain their own licenses.
+
+## Numbered simulation levels
+
+In Grow, **−** and **+** start a new world at the adjacent level. The
+number is an abstraction index. It does not specify a length in meters.
+Use **Dive** on a numbered example to follow one body to a finer level
+and **Back** to return. The three-founder world and the large population
+presets stay in the cell model during ordinary cell inspection.
+The preset ladder is an illustrative mapping. Each unexplored body
+represents 100 subunits per remaining level. A fish does not have a
+biologically measured cell count here.
+
+| Level | What moves | Model |
+|---|---|---|
+| 0 | Atoms | Truncated, softened Lennard-Jones pair forces |
+| 1 | Molecules | Three-body clusters with two spring bonds and an angular distance constraint |
+| 2 | Metal lattice | Triangular elastic network with damped longitudinal waves |
+| 3 | DNA | Driven projection of two spring chains with paired sites |
+| 4 | Cells | Fluid transfers, contact, fusion, digestion and division |
+| 5 | Organisms | Propelled cores and pulsating membranes of linked rings |
+| 6 | Fish and plants | Steering, flexible spines, fins, feeding, rooted fronds and light-driven replenishment |
+| 7 | Humans | Pedestrian separation and routes to less congested gathering points |
+| 8 | Civilization | Five settlements, production, consumption and couriers carrying surplus to deficits |
+| 9 | Planets | A star and orbiting bodies with pairwise softened Newtonian gravity |
+
+Run `./eco --level 6` for the aquarium or `./eco --bench --level 9 --steps 600`
+for orbital dynamics. The headless benchmark reports the longest measured
+solver step in microseconds. It excludes drawing, input and presentation.
+The models use dimensionless units. Physics is integrated locally at the
+active level. The material and orbital laws are simplified and the living
+and social behavior is procedural. These examples do not predict real
+chemistry, genetics, ecology, societies or astronomical systems.

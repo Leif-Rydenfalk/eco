@@ -1,0 +1,499 @@
+// foreman/win-8582 · Reduced 2-D dynamics in local, dimensionless units.
+// A level selects the equations and degrees of freedom, independent of the
+// number of units represented by an aggregate.
+namespace eco
+
+priv fn label(b: u64) -> str {
+    if b == 0 { return "0  Atoms" }
+    if b == 1 { return "1  Molecules" }
+    if b == 2 { return "2  Metal lattice" }
+    if b == 3 { return "3  DNA" }
+    if b == 4 { return "4  Cells" }
+    if b == 5 { return "5  Organisms" }
+    if b == 6 { return "6  Fish & plants" }
+    if b == 7 { return "7  Humans" }
+    if b == 8 { return "8  Civilization" }
+    "9  Planets"
+}
+
+priv fn count_for(b: u64) -> u64 {
+    if b == 9 { return 16 }
+    if b == 8 { return 160 }
+    if b == 7 { return 240 }
+    if b == 6 { return 400 }
+    if b == 5 { return 256 }
+    if b == 3 { return 160 }
+    if b == 2 { return 360 }
+    if b == 1 { return 180 }
+    240
+}
+
+priv fn scale_start(mut s: FastSim, mut a: Colony, b: u64, power: u64) {
+    if b == 4 {
+        magnitude(mut s, mut a, power)
+        return
+    }
+    founders(mut s, mut a)
+    a.tour = true
+    a.band = b
+    s.n = count_for(b)
+    let weight: f64 = 1.0
+    for _i in 0..b { weight *= 100.0 }
+    for i in 0..s.n {
+        a.groups[i] = unit(150 + i % 200)
+        a.groups[i].mass = weight
+        a.groups[i].places = 2 * b
+    }
+    a.population = weight * s.n.to_f64()
+    arrange(mut s, mut a)
+}
+
+priv fn arrange(mut s: FastSim, mut a: Colony) {
+    let b = a.band
+    a.zoom = if b == 9 { 28.0 } else if b == 6 { 31.0 } else { 38.0 }
+    a.auto_fit = false
+    s.hh = 1.8
+    for i in 0..s.n {
+        let t = i.to_f64() * GOLDEN + (s.seed % 91).to_f64()
+        let r = 0.79 * std.f64.sqrt(i.to_f64())
+        let x = r * std.f64.cos(t)
+        let y = r * std.f64.sin(t)
+        let u = 0.022 * std.f64.cos(3.0 * t)
+        let v = 0.022 * std.f64.sin(3.0 * t)
+        let radius: f64 = 0.23
+        let kind = i % 3
+        let l = newborn(i, (s.seed + 67 * i) % 256)
+        if b == 1 {
+            let g = i / 3
+            let angle = g.to_f64() * GOLDEN
+            let arm = if i % 3 == 0 { 0.0 } else { 0.67 }
+            let theta = angle + (i % 3).to_f64() * 1.82
+            x = 1.65 * std.f64.sqrt(g.to_f64()) * std.f64.cos(angle) + arm * std.f64.cos(theta)
+            y = 1.39 * std.f64.sqrt(g.to_f64()) * std.f64.sin(angle) + arm * std.f64.sin(theta)
+            radius = if i % 3 == 0 { 0.34 } else { 0.17 }
+            kind = if i % 3 == 0 { HUNTER } else { GRAZER }
+        } else if b == 2 {
+            let row = i / 24
+            x = (i % 24).to_f64() - 11.75 + 0.5 * (row % 2).to_f64()
+            y = (row.to_f64() - 7.0) * 0.8660254
+            kind = if i % 37 == 0 { SCAVENGER } else { GRAZER }
+            radius = if i % 37 == 0 { 0.44 } else { 0.35 }
+            u *= 0.25
+            v *= 0.25
+        } else if b == 3 {
+            let j = (i / 2).to_f64()
+            x = (j - (s.n / 2).to_f64() * 0.5) * 0.49
+            y = helix(i, 0.0)
+            radius = 0.185
+            kind = if i % 2 == 0 { FOOD } else { SCAVENGER }
+        } else if b == 5 || b == 6 {
+            let g = i / 16
+            let p = i % 16
+            let theta = g.to_f64() * GOLDEN
+            x = 15.0 * std.f64.cos(theta)
+            y = 9.0 * std.f64.sin(theta * 1.7)
+            u = 0.034 * std.f64.cos(theta)
+            v = 0.034 * std.f64.sin(theta)
+            kind = if g % 7 == 0 { HUNTER } else if g % 2 == 0 { FOOD } else { GRAZER }
+            if b == 5 {
+                radius = if p == 0 { 0.6 } else { 0.19 }
+                if p > 0 {
+                    let phi = p.to_f64() * 0.418879
+                    x += 1.1 * std.f64.cos(phi)
+                    y += 1.1 * std.f64.sin(phi)
+                }
+            } else if g % 4 == 3 {
+                kind = PLANT
+                x = root_x(g) + 0.28 * std.f64.sin(p.to_f64())
+                y = 14.0 - 0.58 * p.to_f64()
+                u = 0.0
+                v = 0.0
+                radius = if p % 3 == 0 { 0.34 } else { 0.18 }
+            } else {
+                let (dx, dy, size) = fin_offset(p, 0.0)
+                x += dx * std.f64.cos(theta) - dy * std.f64.sin(theta)
+                y += dx * std.f64.sin(theta) + dy * std.f64.cos(theta)
+                radius = size * (0.77 + 0.085 * ((g * 7) % 6).to_f64())
+            }
+        } else if b == 7 || b == 8 {
+            let route = i % 5
+            let phase = route.to_f64() * 1.256637
+            x = 12.0 * std.f64.cos(phase) + 0.36 * x
+            y = 8.0 * std.f64.sin(phase) + 0.36 * y
+            kind = if i < 5 { PLANT } else { route }
+            radius = if i < 5 { 0.86 } else { 0.16 + 0.025 * (i % 4).to_f64() }
+            if i < 5 {
+                x = 12.0 * std.f64.cos(phase)
+                y = 8.0 * std.f64.sin(phase)
+                u = 0.0
+                v = 0.0
+                l.energy = 2.0
+            }
+            l.parent = (route + 1 + i % 4) % 5
+        } else if b == 9 {
+            let orbit = 2.2 + 0.92 * i.to_f64()
+            radius = if i == 0 { 1.2 } else { 0.16 + 0.073 * (i % 5).to_f64() }
+            kind = if i == 0 { HUNTER } else { i % 6 }
+            x = 0.0
+            y = 0.0
+            u = 0.0
+            v = 0.0
+            if i > 0 {
+                x = orbit * std.f64.cos(t)
+                y = orbit * std.f64.sin(t)
+                let speed = std.f64.sqrt(0.013 / orbit)
+                u = -speed * std.f64.sin(t)
+                v = speed * std.f64.cos(t)
+            }
+        }
+        l.shell = radius
+        s.life[i] = l
+        s.kinds[i] = kind
+        s.xs[i] = x
+        s.ys[i] = y
+        s.vxs[i] = u
+        s.vys[i] = v
+    }
+    scatter(mut s)
+}
+
+priv fn helix(i: u64, phase: f64) -> f64 {
+    let x = (i / 2).to_f64()
+    let sign = if i % 2 == 0 { 1.0 } else { -1.0 }
+    1.65 * std.f64.sin(0.09 * x + phase * 0.3) + sign * 1.28 * std.f64.cos(x * 0.30 + phase)
+}
+
+// Equal and opposite spring and dashpot forces along the bond.
+priv fn link(mut s: FastSim, i: u64, j: u64, rest: f64, stiffness: f64) {
+    let x = s.xs[j] - s.xs[i]
+    let y = s.ys[j] - s.ys[i]
+    let r = std.f64.sqrt(x * x + y * y + 0.0000001)
+    let rel = ((s.vxs[j] - s.vxs[i]) * x + (s.vys[j] - s.vys[i]) * y) / r
+    let force = (stiffness * (r - rest) + 0.048 * rel) / r
+    s.ax[i] += x * force
+    s.ay[i] += y * force
+    s.ax[j] -= x * force
+    s.ay[j] -= y * force
+}
+
+priv fn gravity_mass(i: u64, radius: f64) -> f64 {
+    if i == 0 { 1.0 } else { 0.0006 * radius * radius * radius }
+}
+
+priv fn gravity(mut s: FastSim) {
+    for i in 0..s.n {
+        for j in (i + 1)..s.n {
+            let x = s.xs[j] - s.xs[i]
+            let y = s.ys[j] - s.ys[i]
+            let r2 = x * x + y * y + 0.0025
+            let f = 0.013 / (r2 * std.f64.sqrt(r2))
+            let u = gravity_mass(i, s.life[i].shell) * f
+            let v = gravity_mass(j, s.life[j].shell) * f
+            s.ax[i] += v * x
+            s.ay[i] += v * y
+            s.ax[j] -= u * x
+            s.ay[j] -= u * y
+        }
+    }
+}
+
+priv fn root_x(group: u64) -> f64 {
+    -22.0 + 8.6 * (group / 4).to_f64() + 1.8 * std.f64.sin(group.to_f64())
+}
+
+// Fish have a tapered spine, two tail lobes and two pectoral fins.
+// These are local spring targets. Each ring has inertia and a velocity.
+priv fn fin_offset(p: u64, wave: f64) -> (f64, f64, f64) {
+    let k = p.to_f64()
+    if p >= 14 {
+        let side = if p == 14 { 1.0 } else { -1.0 }
+        return (-1.20, side * (0.76 + 0.095 * std.f64.cos(wave)), 0.21)
+    }
+    if p >= 10 {
+        let side = if p % 2 == 0 { 1.0 } else { -1.0 }
+        let edge = if p < 12 { 0.24 } else { 0.53 }
+        return (-4.2 - edge, side * edge + 0.55 * std.f64.sin(wave - 3.2), 0.17)
+    }
+    let size = if p == 0 { 0.32 } else { 0.42 - k * 0.033 }
+    (-0.46 * k, 0.006 * k * k * std.f64.sin(wave - k * 0.32), size)
+}
+
+priv fn swim(mut s: FastSim, i: u64, t: f64, fish: bool) {
+    let p = i % 16
+    let head = i - p
+    let group = head / 16
+    let wave = t * 9.0 + group.to_f64()
+    if fish && group % 4 == 3 {
+        if p > 0 {
+            link(mut s, i, i - 1, 0.59, 0.10)
+            let height = p.to_f64() * (0.78 + 0.035 * (group % 11).to_f64())
+            let sway = 0.10 * height * std.f64.sin(t + group.to_f64() + height * 0.11)
+            s.ax[i] += 0.025 * (root_x(group) + sway + 0.44 * std.f64.sin(height * 2.4 + group.to_f64()) - s.xs[i])
+            s.ay[i] += 0.027 * (14.0 - 0.54 * height - s.ys[i])
+        }
+        return
+    }
+    if p > 0 {
+        let dx = 0.0
+        let dy = 0.0
+        if fish {
+            let (x, y, _size) = fin_offset(p, wave)
+            let length = 0.77 + 0.085 * ((group * 7) % 6).to_f64()
+            let u = s.vxs[head]
+            let v = s.vys[head]
+            let speed = std.f64.sqrt(u * u + v * v + 0.00000001)
+            dx = length * (x * u - y * v) / speed
+            dy = length * (y * u + x * v) / speed
+        } else {
+            let angle = p.to_f64() * 0.418879 + t * 0.45
+            let pulse = 1.12 + 0.15 * std.f64.sin(wave * 0.25 + 3.0 * angle)
+            dx = pulse * std.f64.cos(angle)
+            dy = pulse * std.f64.sin(angle)
+            if p > 1 { link(mut s, i, i - 1, 0.46, 0.028) }
+            if p == 15 { link(mut s, i, head + 1, 0.46, 0.028) }
+        }
+        s.ax[i] += 0.058 * (s.xs[head] + dx - s.xs[i]) + 0.25 * (s.vxs[head] - s.vxs[i])
+        s.ay[i] += 0.058 * (s.ys[head] + dy - s.ys[i]) + 0.25 * (s.vys[head] - s.vys[i])
+        return
+    }
+    let hunter = s.kinds[i] == HUNTER
+    let j: u64 = 0
+    let aim = i
+    let closest = 400.0
+    let target = i
+    while j < s.n {
+        if i != j {
+            let x = s.xs[j] - s.xs[i]
+            let y = s.ys[j] - s.ys[i]
+            let d = x * x + y * y
+            let threat = s.kinds[j] == HUNTER
+            let prey = if hunter { !threat && s.kinds[j] != PLANT } else { s.kinds[j] == PLANT }
+            if prey {
+                let end = std.num.min(j + 16, s.n)
+                for k in j..end {
+                    let dx = s.xs[k] - s.xs[i]
+                    let dy = s.ys[k] - s.ys[i]
+                    let gap = dx * dx + dy * dy
+                    if gap < closest {
+                        closest = gap
+                        target = j
+                        aim = k
+                    }
+                }
+            }
+            if d < 72.0 {
+                let separation = if prey { 0.0004 } else { 0.014 / (1.0 + d) }
+                let weight = if threat && !hunter { -0.003 } else { 0.00023 }
+                s.ax[i] += x * (weight - separation)
+                s.ay[i] += y * (weight - separation)
+                if !hunter && !threat && !prey {
+                    s.ax[i] += 0.023 * (s.vxs[j] - s.vxs[i])
+                    s.ay[i] += 0.023 * (s.vys[j] - s.vys[i])
+                }
+            }
+        }
+        j += 16
+    }
+    if s.life[i].cooldown > 0 { s.life[i].cooldown -= 1 }
+    s.life[i].energy = std.num.max(0.0, s.life[i].energy - 0.00045)
+    if target != i && s.life[i].energy < 0.60 {
+        let force = if hunter { 0.00085 } else { 0.00029 }
+        s.ax[i] += force * (s.xs[aim] - s.xs[i])
+        s.ay[i] += force * (s.ys[aim] - s.ys[i])
+        if closest < 0.88 && s.life[i].cooldown == 0 {
+            let meal = std.num.min(0.15, s.life[target].energy)
+            s.life[i].energy += meal
+            s.life[target].energy -= meal
+            s.life[i].cooldown = 75
+            if meal > 0.0 { s.meals += 1 }
+        }
+    }
+    let speed = std.f64.sqrt(s.vxs[i] * s.vxs[i] + s.vys[i] * s.vys[i] + 0.0000001)
+    let cruise = if hunter { 0.052 } else { 0.034 }
+    let drive = 0.10 * (cruise / speed - 1.0)
+    s.ax[i] += drive * s.vxs[i] + 0.00044 * std.f64.cos(wave * 0.19)
+    s.ay[i] += drive * s.vys[i] + 0.00044 * std.f64.sin(wave * 0.17)
+}
+
+// Hubs replenish supplies. Pedestrians seek an uncongested destination.
+// At settlement scale couriers pick up surplus and deliver to deficits.
+priv fn exchange(mut s: FastSim, i: u64, trade: bool) {
+    if i < 5 {
+        let production = 0.003 * (1.0 + std.f64.sin(s.tick.to_f64() * 0.006 + i.to_f64()))
+        s.life[i].energy = std.num.clamp(s.life[i].energy + production - 0.002, 0.1, 4.0)
+        s.life[i].shell = 0.40 + 0.17 * s.life[i].energy
+        return
+    }
+    let j = s.life[i].parent
+    let x = s.xs[j] - s.xs[i]
+    let y = s.ys[j] - s.ys[i]
+    let r = std.f64.sqrt(0.001 + x * x + y * y)
+    let pace = if trade { 0.037 } else { 0.053 }
+    s.ax[i] += 0.12 * (pace * x / r - s.vxs[i])
+    s.ay[i] += 0.12 * (pace * y / r - s.vys[i])
+    if r > 1.55 { return }
+    let loaded = s.life[i].gut > 0.0
+    if trade {
+        if loaded {
+            s.life[j].energy += s.life[i].gut
+            s.life[i].gut = 0.0
+        } else {
+            let load = std.num.min(0.25, 0.25 * s.life[j].energy)
+            s.life[j].energy -= load
+            s.life[i].gut = load
+        }
+        s.life[i].shell = if loaded { 0.15 } else { 0.25 }
+    }
+    let next = (j + i % 4 + 1) % 5
+    if trade {
+        for k in 0..5 {
+            if k == j { continue }
+            if (loaded && s.life[k].energy > s.life[next].energy) || (!loaded && s.life[k].energy < s.life[next].energy) { next = k }
+        }
+    } else {
+        for k in 0..5 {
+            if k != j && s.rho[k] < s.rho[next] { next = k }
+        }
+    }
+    s.life[i].parent = next
+    s.kinds[i] = next
+    s.births += 1
+}
+
+priv fn scale_step(mut s: FastSim, b: u64) {
+    let t = s.tick.to_f64() * 0.009
+    if b == 0 || b == 1 || b == 7 || b == 8 {
+        neighbors(mut s)
+        for k in 0..s.pairs.len() {
+            let p = s.pairs[k]
+            let i = p.i
+            let j = p.j
+            let d = std.num.max(0.05, p.q * s.hh)
+            if b == 0 {
+                // Truncated Lennard-Jones potential with a softened core.
+                let z = 0.65 / std.num.max(d, 0.52)
+                let z6 = z * z * z * z * z * z
+                let f = std.num.clamp(0.013 * z6 * (1.0 - 2.0 * z6) / d, -0.038, 0.01) / d
+                let x = f * (s.xs[j] - s.xs[i])
+                let y = f * (s.ys[j] - s.ys[i])
+                s.ax[i] += x
+                s.ay[i] += y
+                s.ax[j] -= x
+                s.ay[j] -= y
+            } else if d < 0.65 && (b != 1 || i / 3 != j / 3) {
+                link(mut s, i, j, 0.65, 0.04)
+            }
+        }
+    } else {
+        for i in 0..s.n {
+            s.ax[i] = 0.0
+            s.ay[i] = 0.0
+        }
+        if b == 9 { gravity(mut s) }
+    }
+    for i in 0..s.n {
+        if b == 1 {
+            if i % 3 != 0 { link(mut s, i, i - i % 3, 0.67, 0.055) }
+            if i % 3 == 2 { link(mut s, i, i - 1, 1.06, 0.032) }
+        } else if b == 2 {
+            if i % 24 > 0 { link(mut s, i, i - 1, 1.0, 0.074) }
+            if i >= 24 {
+                link(mut s, i, i - 24, 1.0, 0.074)
+                if (i / 24) % 2 == 0 && i % 24 > 0 { link(mut s, i, i - 25, 1.0, 0.074) }
+                if (i / 24) % 2 == 1 && i % 24 < 23 { link(mut s, i, i - 23, 1.0, 0.074) }
+            }
+        } else if b == 3 {
+            if i >= 2 { link(mut s, i, i - 2, 0.57, 0.035) }
+            if i % 2 == 1 { link(mut s, i, i - 1, std.f64.abs(helix(i, t) - helix(i - 1, t)), 0.028) }
+            s.ay[i] += 0.045 * (helix(i, t) - s.ys[i])
+            s.ax[i] += 0.012 * (((i / 2).to_f64() - (s.n / 2).to_f64() * 0.5) * 0.49 - s.xs[i])
+        } else if b == 5 || b == 6 { swim(mut s, i, t, b == 6) }
+        else if b == 7 || b == 8 { exchange(mut s, i, b == 8) }
+    }
+    for i in 0..s.n {
+        if b == 6 && i % 64 == 48 {
+            s.life[i].energy = std.num.min(1.0, s.life[i].energy + 0.001)
+            continue
+        }
+        if (b == 7 || b == 8) && i < 5 { continue }
+        let drag = if b == 9 { 1.0 } else if b == 0 || b == 1 { 0.9995 } else if b == 3 { 0.88 } else { 0.987 }
+        if b != 9 && b != 2 && b != 3 {
+            s.ax[i] += 0.002 * (std.num.clamp(s.xs[i], -21.0, 21.0) - s.xs[i])
+            s.ay[i] += 0.002 * (std.num.clamp(s.ys[i], -10.0, 10.0) - s.ys[i])
+        }
+        let cap = if b == 9 { 2.0 } else { 0.17 }
+        s.vxs[i] = std.num.clamp((s.vxs[i] + s.ax[i]) * drag, -cap, cap)
+        s.vys[i] = std.num.clamp((s.vys[i] + s.ay[i]) * drag, -cap, cap)
+        s.xs[i] += s.vxs[i]
+        s.ys[i] += s.vys[i]
+    }
+    s.tick += 1
+    scatter(mut s)
+}
+
+priv fn advance_view(mut s: FastSim, mut a: Colony) {
+    if a.band == 4 { grow(mut s, mut a) } else { scale_step(mut s, a.band) }
+}
+
+test "scale forces conserve pair momentum under softened gravity" {
+    let s = seeded(16, BALL_R, 0)
+    let a = colony()
+    scale_start(mut s, mut a, 9, 0)
+    neighbors(mut s)
+    gravity(mut s)
+    let total = 0.0
+    for i in 0..s.n {
+        total += gravity_mass(i, s.life[i].shell) * s.ax[i]
+    }
+    assert std.f64.abs(total) < 0.00000000001
+    for _i in 0..600 { scale_step(mut s, 9) }
+    let dx = s.xs[1] - s.xs[0]
+    let dy = s.ys[1] - s.ys[0]
+    let distance = std.f64.sqrt(dx * dx + dy * dy)
+    assert distance > 2.85 && distance < 3.40
+}
+
+test "scale traversal from planets to atoms restores the orbit on return" {
+    let s = seeded(1000, BALL_R, 0)
+    let a = colony()
+    scale_start(mut s, mut a, 9, 0)
+    let x = s.xs[1]
+    for i in 0..9 {
+        enter(mut s, mut a, 1)
+        assert a.band == 8 - i
+        advance_view(mut s, mut a)
+    }
+    assert a.groups[0].mass == 1.0 && a.band == 0
+    for i in 0..9 {
+        leave(mut s, mut a)
+        assert a.band == i + 1
+    }
+    assert s.n == 16 && s.xs[1] == x
+}
+
+test "scale aquarium roots stay fixed and tails respond to propulsion" {
+    let s = seeded(400, BALL_R, 0)
+    let a = colony()
+    scale_start(mut s, mut a, 6, 0)
+    let x = s.xs[48]
+    let tail = s.ys[12]
+    for _i in 0..600 { advance_view(mut s, mut a) }
+    assert s.meals > 0
+    assert s.xs[48] == x && s.ys[48] == 14.0
+    assert std.f64.abs(s.ys[12] - tail) > 0.01
+}
+
+test "scale neighborhoods remain finite and exchange resources" {
+    for b in 0..10 {
+        let s = seeded(400, BALL_R, 0)
+        let a = colony()
+        scale_start(mut s, mut a, b, 0)
+        let duration: u64 = if b == 7 || b == 8 { 600 } else { 130 }
+        for _i in 0..duration { advance_view(mut s, mut a) }
+        for i in 0..s.n {
+            assert std.f64.is_finite(s.xs[i]) && std.f64.is_finite(s.ys[i])
+            assert s.life[i].parent < s.n
+        }
+        if b == 7 || b == 8 { assert s.births > 0 }
+    }
+}
