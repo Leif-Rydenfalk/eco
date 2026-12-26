@@ -1,0 +1,121 @@
+namespace eco
+
+@derive(Copy)
+priv struct Pair { i: u64, j: u64, q: f64 }
+
+priv fn head(s: FastSim, x: i64, y: i64) -> u64 {
+    let h = cell_key(x, y).wrapping_mul(MIX)
+    let c = (h ^ (h >> 29)) & s.gmask
+    while s.gstamp[c] == s.gen {
+        let j = s.slots[c]
+        if s.nodes[j].x == x && s.nodes[j].y == y { return s.nodes[j].first }
+        c = (c + 1) & s.gmask
+    }
+    s.n
+}
+
+// Cell pairs in one half-plane only. The same compact list drives sensing,
+// the 2D poly6 density estimate and the symmetric pressure/viscosity pass.
+priv fn neighbors(mut s: FastSim) {
+    s.pairs.clear()
+    for i in 0..s.n {
+        s.ax[i] = 0.0
+        s.ay[i] = 0.0
+        s.rho[i] = 1.0
+        s.sizes[i] = body_size(s.kinds[i], s.life[i])
+        s.life[i].target = i
+        s.life[i].vacant = i
+        s.life[i].distance = 1.0
+    }
+    let h2 = s.hh * s.hh
+    for c in 0..s.nodes.len() {
+        let a = s.nodes[c]
+        if a.first == s.n { continue }
+        for k in 0..5 {
+            let other = if k == 0 { a.first } else if k == 1 { head(s, a.x + 1, a.y) } else { head(s, a.x + k.to_i64() - 3, a.y + 1) }
+            if other == s.n { continue }
+            let i = a.first
+            while i < s.n {
+                let j = if k == 0 { s.next[i] } else { other }
+                while j < s.n {
+                    let dx = s.xs[j] - s.xs[i]
+                    let dy = s.ys[j] - s.ys[i]
+                    let r2 = dx * dx + dy * dy
+                    if r2 < h2 {
+                        let w = 1.0 - r2 / h2
+                        s.rho[i] += w * w * w
+                        s.rho[j] += w * w * w
+                        let q = std.f64.sqrt(r2 / h2)
+                        s.pairs.push(Pair { i: i, j: j, q: q })
+                        sense(mut s, i, j, q)
+                        sense(mut s, j, i, q)
+                    }
+                    j = s.next[j]
+                }
+                i = s.next[i]
+            }
+        }
+    }
+}
+
+priv fn forces(mut s: FastSim) {
+    for k in 0..s.pairs.len() {
+        let p = s.pairs[k]
+        let i = p.i
+        let j = p.j
+        if p.q < 0.000001 { continue }
+        let dx = s.xs[j] - s.xs[i]
+        let dy = s.ys[j] - s.ys[i]
+        let w = 1.0 - p.q
+        let compression = std.num.max(0.0, s.rho[i] + s.rho[j] - 6.4)
+        let contact = std.num.max(0.0, std.num.max(0.35, 0.32 * (s.sizes[i] + s.sizes[j])) - p.q)
+        let cohesion = if s.kinds[i] == s.kinds[j] { s.rules.cohesion * w } else { 0.0 }
+        let push = (cohesion - 0.004 * compression * w * w - 0.080 * contact) / p.q
+        let damp = s.rules.viscosity * w * w
+        let fx = dx * push + (s.vxs[j] - s.vxs[i]) * damp
+        let fy = dy * push + (s.vys[j] - s.vys[i]) * damp
+        s.ax[i] += fx
+        s.ay[i] += fy
+        s.ax[j] -= fx
+        s.ay[j] -= fy
+        if s.kinds[i] == GRAZER && s.kinds[j] == HUNTER {
+            s.ax[i] -= dx * 0.006
+            s.ay[i] -= dy * 0.006
+        }
+        if s.kinds[j] == GRAZER && s.kinds[i] == HUNTER {
+            s.ax[j] += dx * 0.006
+            s.ay[j] += dy * 0.006
+        }
+    }
+}
+
+test "neighbor list matches brute force without double counting" {
+    let s = fast_init(48, 4.0)
+    neighbors(mut s)
+    let count: u64 = 0
+    for i in 0..s.n {
+        for j in (i + 1)..s.n {
+            let dx = s.xs[i] - s.xs[j]
+            let dy = s.ys[i] - s.ys[j]
+            if dx * dx + dy * dy < s.hh * s.hh { count += 1 }
+        }
+    }
+    assert count == s.pairs.len()
+}
+
+test "contact separates and viscosity opposes shear without net force" {
+    let s = fast_init(2, 1.0)
+    s.xs[0] = 0.0
+    s.xs[1] = 0.2 * s.hh
+    s.ys[0] = 0.0
+    s.ys[1] = 0.0
+    s.vys[0] = 0.1
+    s.vys[1] = -0.1
+    s.kinds[1] = FOOD
+    scatter(mut s)
+    neighbors(mut s)
+    forces(mut s)
+    assert s.ax[0] < 0.0 && s.ay[0] < 0.0
+    assert s.ax[0] + s.ax[1] == 0.0
+    assert s.ay[0] + s.ay[1] == 0.0
+}

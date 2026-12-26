@@ -1,0 +1,248 @@
+// Fixed particle slots. A meal turns its prey into a dormant nutrient.
+// Newborns reuse local nutrient slots, keeping mass and memory bounded.
+namespace eco
+
+priv const FOOD: u64 = 0
+priv const GRAZER: u64 = 1
+priv const HUNTER: u64 = 2
+priv const DECAY: u64 = 3
+priv const PLANT: u64 = 4
+priv const SCAVENGER: u64 = 5
+
+@derive(Copy)
+priv struct Life {
+    organ: u64
+    has_jaw: bool
+    has_fin: bool
+    parts: u64
+    family: u64
+    generation: u64
+    cooldown: u64
+    health: f64
+    shield: f64
+    gut: f64
+    digested: f64
+    energy: f64
+    age: u64
+    parent: u64
+    rest: f64
+    target: u64
+    distance: f64
+    vacant: u64
+    strain: u64
+}
+
+priv fn newborn(i: u64, strain: u64) -> Life {
+    Life {
+        has_jaw: false, has_fin: false, organ: 0, parts: 0, family: i, generation: 0, cooldown: 0
+        health: 1.0, shield: 0.0, gut: 0.0, digested: 0.0
+        energy: 0.48, age: 0, parent: i, rest: 0.0, target: i, distance: 1.0, vacant: i, strain: strain }
+}
+
+// A mixed-radix genome. The first 500 choices select flow and geometry.
+// Eight independent three-bit loci then select material and ecology traits.
+pub struct Recipe {
+    flow: u64
+    shape: u64
+    tide: f64
+    drag: f64
+    stiffness: f64
+    viscosity: f64
+    cohesion: f64
+    swim: f64
+    sunlight: f64
+    hunger: f64
+}
+
+priv fn trait_at(g: u64, shift: u64) -> f64 {
+    ((g >> shift) & 7).to_f64() / 7.0
+}
+
+pub fn recipe(seed: u64) -> Recipe {
+    let g = seed / 500
+    Recipe {
+        flow: seed % 25
+        shape: (seed / 25) % 20
+        tide: 0.007 + 0.018 * trait_at(g, 0)
+        drag: 0.025 + 0.045 * trait_at(g, 3)
+        stiffness: 0.006 + 0.018 * trait_at(g, 6)
+        viscosity: 0.015 + 0.055 * trait_at(g, 9)
+        cohesion: 0.00015 + 0.0005 * trait_at(g, 12)
+        swim: 0.001 + 0.003 * trait_at(g, 15)
+        sunlight: 0.001 + 0.002 * trait_at(g, 18)
+        hunger: 0.00045 + 0.0006 * trait_at(g, 21)
+    }
+}
+
+priv fn populate(mut s: FastSim, seed: u64) {
+    s.seed = seed
+    s.rules = recipe(seed)
+    let count = if s.n >= 96 { 24 } else { 0 }
+    for i in 0..s.n {
+        let hash = (i + 1).wrapping_mul(MIX) ^ seed
+        let roll = (hash >> 24) % 100
+        s.kinds[i] = if roll < 45 { FOOD } else if roll < 68 { PLANT } else if roll < 85 { GRAZER } else if roll < 88 { HUNTER } else if roll < 94 { DECAY } else { SCAVENGER }
+        s.life[i] = newborn(i, hash % 256)
+        s.life[i].energy = 0.24 + 0.006 * ((hash >> 16) % 100).to_f64()
+        if i < count {
+            let (x, y) = structure_point(s.rules.shape, i, count)
+            s.xs[i] = x * 1.6 * s.hh
+            s.ys[i] = y * 1.6 * s.hh
+            s.kinds[i] = PLANT
+            let j = structure_parent(s.rules.shape, i, count)
+            s.life[i].parent = j
+            let dx = s.xs[j] - s.xs[i]
+            let dy = s.ys[j] - s.ys[i]
+            s.life[i].rest = std.f64.sqrt(dx * dx + dy * dy)
+        }
+    }
+}
+
+// Shared collision and rendering radius in fractions of a half grid spacing.
+priv fn body_size(role: u64, l: Life) -> f64 {
+    if l.organ == FIN { return 0.32 }
+    if l.organ == JAW { return 0.45 }
+    if l.organ == ARMOR { return 0.61 }
+    let base = if role == HUNTER { 0.83 } else if role == GRAZER { 0.57 } else if role == PLANT { 0.43 } else if role == SCAVENGER { 0.48 } else if role == FOOD { 0.21 } else { 0.29 }
+    let growth = if role == FOOD || role == DECAY { 0.0 } else { std.num.clamp(l.energy, 0.0, 1.0) * 0.22 }
+    base + growth + 0.14 * trait_at(l.strain, 3)
+}
+
+priv fn edible(a: u64, b: u64) -> bool {
+    (a == GRAZER && (b == FOOD || b == PLANT)) ||
+    (a == HUNTER && (b == GRAZER || b == SCAVENGER)) ||
+    (a == SCAVENGER && b == DECAY)
+}
+
+priv fn sense(mut s: FastSim, i: u64, j: u64, q: f64) {
+    let a = s.kinds[i]
+    let b = s.kinds[j]
+    if a == FOOD || a == DECAY { return }
+    if b == FOOD && q < 0.65 && s.life[j].age > 30 { s.life[i].vacant = j }
+    if q < s.life[i].distance && edible(a, b) && s.life[j].age > 15 {
+        s.life[i].target = j
+        s.life[i].distance = q
+    }
+}
+
+// One damped spring per child. A severed link cannot pull a dead parent.
+priv fn spring(mut s: FastSim, i: u64) {
+    let j = s.life[i].parent
+    if i == j { return }
+    let dx = s.xs[j] - s.xs[i]
+    let dy = s.ys[j] - s.ys[i]
+    let d = std.f64.sqrt(dx * dx + dy * dy)
+    let rest = s.life[i].rest
+    if s.kinds[j] != s.kinds[i] || d > rest * 2.2 + s.hh * 0.25 {
+        s.life[i].parent = i
+        return
+    }
+    if d < 0.000001 { return }
+    let rel = ((s.vxs[j] - s.vxs[i]) * dx + (s.vys[j] - s.vys[i]) * dy) / d
+    let force = (s.rules.stiffness * (d - rest) + 0.06 * rel) / d
+    s.ax[i] += dx * force
+    s.ay[i] += dy * force
+    s.ax[j] -= dx * force
+    s.ay[j] -= dy * force
+    let share = if s.kinds[i] == PLANT { (s.life[j].energy - s.life[i].energy) * 0.02 } else { 0.0 }
+    s.life[i].energy += share
+    s.life[j].energy -= share
+
+}
+
+priv fn recycle(mut s: FastSim, i: u64, kind: u64) {
+    s.kinds[i] = kind
+    s.life[i] = newborn(i, 0)
+}
+
+priv fn ecology(mut s: FastSim) {
+    bodies(mut s)
+    let sun = 0.65 + 0.35 * std.f64.sin(s.tick.to_f64() * 0.003)
+    for i in 0..s.n {
+        s.life[i].age += 1
+        let a = s.kinds[i]
+        let l = s.life[i]
+        if a == FOOD {
+            if l.age > 750 && (s.tick + i) % 233 == 0 { recycle(mut s, i, PLANT) }
+            continue
+        }
+        if a == DECAY {
+            if l.age > 360 { recycle(mut s, i, FOOD) }
+            continue
+        }
+        if a == PLANT {
+            spring(mut s, i)
+            let shade = 1.0 / (1.0 + s.rho[i] * 0.3)
+            s.life[i].energy += s.rules.sunlight * sun * shade
+        } else {
+            if l.organ != CORE {
+                if l.organ == JAW && s.kinds[l.parent] == a && s.life[l.parent].family == l.family {
+                    forage(mut s, i, l.parent)
+                }
+                continue
+            }
+            metabolism(mut s, i)
+            if s.life[i].health > 0.0 && s.life[i].energy > 0.0 {
+                forage(mut s, i, i)
+                if s.life[i].health > 0.0 && s.life[i].energy > 0.0 { develop(mut s, i) }
+            }
+        }
+        if s.life[i].health <= 0.0 || s.life[i].energy <= 0.0 || l.age > 2200 + l.strain * 5 {
+            recycle(mut s, i, DECAY)
+            s.deaths += 1
+            continue
+        }
+        let k = l.vacant
+        if a == PLANT && l.age > 120 && s.life[i].energy > 0.95 && k != i && s.kinds[k] == FOOD && s.life[k].age > 30 {
+            let strain = if (i + s.tick) % 11 == 0 { l.strain ^ (1 << (s.tick % 8)) } else { l.strain }
+            s.life[k] = newborn(k, strain)
+            s.kinds[k] = a
+            s.life[i].energy *= 0.48
+            s.life[k].energy = s.life[i].energy
+            if a == PLANT {
+                s.life[k].parent = i
+                s.life[k].rest = 0.48 * s.hh
+            }
+            s.births += 1
+        }
+    }
+}
+
+test "a meal is claimed once then a starving hunter recycles" {
+    let s = fast_init(3, 1.0)
+    s.kinds[0] = HUNTER
+    s.kinds[1] = HUNTER
+    s.kinds[2] = GRAZER
+    s.life[2].age = 31
+    s.life[2].health = 0.1
+    for i in 0..2 {
+        s.life[i].energy = 0.3
+        sense(mut s, i, 2, 0.3)
+    }
+    ecology(mut s)
+    assert s.meals == 1 && s.kinds[2] == FOOD
+    s.life[1].energy = 0.0
+    ecology(mut s)
+    assert s.kinds[1] == DECAY
+    s.life[1].age = 360
+    ecology(mut s)
+    assert s.kinds[1] == FOOD
+}
+
+test "plant growth creates a breakable spring" {
+    let s = fast_init(2, 1.0)
+    s.kinds[0] = PLANT
+    s.kinds[1] = FOOD
+    s.life[0].energy = 1.0
+    s.life[0].age = 130
+    s.life[1].age = 40
+    s.xs[1] = s.xs[0] + s.hh * 0.55
+    s.ys[1] = s.ys[0]
+    sense(mut s, 0, 1, 0.55)
+    ecology(mut s)
+    assert s.births == 1 && s.life[1].parent == 0
+    assert s.ax[1] < 0.0 && s.ax[0] > 0.0
+    s.xs[1] += 5.0 * s.hh
+    spring(mut s, 1)
+    assert s.life[1].parent == 1
+}

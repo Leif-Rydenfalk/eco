@@ -1,0 +1,319 @@
+// foreman/win-8582 · Sparse, weakly compressible 2D PIC/FLIP.
+// Unit particle mass and timestep. Positions are in world units. The hash
+// table indexes compact nodes, so only touched nodes enter the solve.
+namespace eco
+
+@derive(Copy)
+priv struct Node {
+    x: i64
+    y: i64
+    first: u64
+    mass: f64
+    u: f64
+    v: f64
+    du: f64
+    dv: f64
+}
+
+priv struct FastSim {
+    n: u64
+    seed: u64
+    rules: Recipe
+    radius: f64
+    tick: u64
+    fights: u64
+    offspring: u64
+    mutations: u64
+    meals: u64
+    deaths: u64
+    births: u64
+    bonds: u64
+    next: Vec<u64>
+    pairs: Vec<Pair>
+    sizes: Vec<f64>
+    rho: Vec<f64>
+    ax: Vec<f64>
+    ay: Vec<f64>
+    life: Vec<Life>
+    kinds: Vec<u64>
+    xs: Vec<f64>
+    ys: Vec<f64>
+    vxs: Vec<f64>
+    vys: Vec<f64>
+    ids: Vec<u64>
+    weights: Vec<f64>
+    nodes: Vec<Node>
+    gmask: u64
+    gstamp: Vec<u64>
+    slots: Vec<u64>
+    gen: u64
+    hh: f64
+    vmax: f64
+    mean_speed: f64
+    flip: f64
+}
+
+priv fn cell_key(cx: i64, cy: i64) -> u64 {
+    (cx.to_u64() << 32) | (cy.to_u64() & 4294967295)
+}
+
+priv fn floor_cell(x: f64) -> i64 {
+    let i = x.to_i64()
+    if i.to_f64() > x { i - 1 } else { i }
+}
+
+priv fn node_id(mut s: FastSim, x: i64, y: i64) -> u64 {
+    let h = cell_key(x, y).wrapping_mul(MIX)
+    let c = (h ^ (h >> 29)) & s.gmask
+    while s.gstamp[c] == s.gen {
+        let j = s.slots[c]
+        if s.nodes[j].x == x && s.nodes[j].y == y { return j }
+        c = (c + 1) & s.gmask
+    }
+    let j = s.nodes.len()
+    s.gstamp[c] = s.gen
+    s.slots[c] = j
+    s.nodes.push(Node { first: s.n, x: x, y: y, mass: 0.0, u: 0.0, v: 0.0, du: 0.0, dv: 0.0 })
+    j
+}
+
+priv fn fast_init(n: u64, radius: f64) -> FastSim {
+    seeded(n, radius, 0)
+}
+
+priv fn seeded(n: u64, radius: f64, seed: u64) -> FastSim {
+    let h = 2.0 * std.f64.sqrt(3.14159265358979 * radius * radius / n.to_f64())
+    // Four corners per particle, at most half full even for isolated drops.
+    let cap: u64 = 8
+    while cap < 8 * n { cap *= 2 }
+    let s = FastSim {
+        n: n
+        seed: seed
+        rules: recipe(seed)
+        radius: radius
+        tick: 0
+        fights: 0
+        offspring: 0
+        mutations: 0
+        meals: 0
+        births: 0
+        deaths: 0
+        bonds: 0
+        next: Vec.filled<u64>(n, n)
+        pairs: Vec.with_capacity<Pair>(7 * n)
+        sizes: Vec.filled<f64>(n, 0.0)
+        rho: Vec.filled<f64>(n, 1.0)
+        ax: Vec.filled<f64>(n, 0.0)
+        ay: Vec.filled<f64>(n, 0.0)
+        life: Vec.filled<Life>(n, newborn(0, 0))
+        kinds: Vec.filled<u64>(n, 0)
+        xs: Vec.filled<f64>(n, 0.0)
+        ys: Vec.filled<f64>(n, 0.0)
+        vxs: Vec.filled<f64>(n, 0.0)
+        vys: Vec.filled<f64>(n, 0.0)
+        ids: Vec.filled<u64>(4 * n, 0)
+        weights: Vec.filled<f64>(4 * n, 0.0)
+        nodes: Vec.with_capacity<Node>(4 * n)
+        gmask: cap - 1
+        gstamp: Vec.filled<u64>(cap, 0)
+        slots: Vec.filled<u64>(cap, 0)
+        gen: 0
+        hh: h
+        vmax: 0.55 * h
+        mean_speed: 0.0
+        flip: 0.94
+    }
+    for i in 0..n {
+        let r = radius * std.f64.sqrt((i.to_f64() + 0.5) / n.to_f64())
+        let th = i.to_f64() * GOLDEN
+        s.xs[i] = r * std.f64.cos(th)
+        s.ys[i] = r * std.f64.sin(th)
+        s.vxs[i] = -0.00012 * s.ys[i]
+        s.vys[i] = 0.00012 * s.xs[i]
+    }
+    populate(mut s, seed)
+    scatter(mut s)
+    s
+}
+
+priv fn scatter(mut s: FastSim) {
+    s.gen += 1
+    s.nodes.clear()
+    for i in 0..s.n {
+        let gx = s.xs[i] / s.hh
+        let gy = s.ys[i] / s.hh
+        let x = floor_cell(gx)
+        let y = floor_cell(gy)
+        let fx = gx - x.to_f64()
+        let fy = gy - y.to_f64()
+        for k in 0..4 {
+            let ox = (k % 2).to_i64()
+            let oy = (k / 2).to_i64()
+            let wx = if ox == 0 { 1.0 - fx } else { fx }
+            let wy = if oy == 0 { 1.0 - fy } else { fy }
+            let w = wx * wy
+            let j = node_id(mut s, x + ox, y + oy)
+            if k == 0 {
+                s.next[i] = s.nodes[j].first
+                s.nodes[j].first = i
+            }
+            s.ids[4 * i + k] = j
+            s.weights[4 * i + k] = w
+            s.nodes[j].mass += w
+            s.nodes[j].u += w * s.vxs[i]
+            s.nodes[j].v += w * s.vys[i]
+        }
+    }
+    for j in 0..s.nodes.len() {
+        let m = s.nodes[j].mass
+        if m > 0.0 {
+            s.nodes[j].u /= m
+            s.nodes[j].v /= m
+        }
+    }
+}
+
+// Rest mass = four particles per h². Integrate compressive stress using
+// +grad(weight) in particle coordinates. Corner impulses sum to zero.
+// A free surface exerts no tensile force.
+priv fn pressure(mut s: FastSim) {
+    for i in 0..s.n {
+        let b = i * 4
+        let rho = 0.0
+        for k in b..(b + 4) {
+            rho += s.weights[k] * s.nodes[s.ids[k]].mass
+        }
+        if rho <= 4.0 { continue }
+        let p = 0.028 * s.hh * (rho - 4.0) / rho
+        let fx = s.weights[b + 1] + s.weights[b + 3]
+        let fy = s.weights[b + 2] + s.weights[b + 3]
+        for k in 0..4 {
+            let j = s.ids[b + k]
+            let dx = if k < 2 { 1.0 - fy } else { fy }
+            let dy = if k % 2 == 0 { 1.0 - fx } else { fx }
+            // At a knot use zero normal derivative, so massless
+            // corners cannot take an unbalanced impulse.
+            if fx > 0.0 && fx < 1.0 {
+                s.nodes[j].du += if k % 2 == 0 { -p * dx } else { p * dx }
+            }
+            if fy > 0.0 && fy < 1.0 {
+                s.nodes[j].dv += if k < 2 { -p * dy } else { p * dy }
+            }
+        }
+    }
+    for j in 0..s.nodes.len() {
+        let a = s.nodes[j]
+        if a.mass > 0.0 {
+            let x = s.hh * a.x.to_f64() / s.radius
+            let y = s.hh * a.y.to_f64() / s.radius
+            let (u, v) = current(s.rules.flow, x, y, s.tick.to_f64() * 0.002)
+            let edge = 0.012 * std.num.max(0.0, x * x + y * y - 0.96)
+            let drag = s.rules.drag
+            let mass = std.num.max(a.mass, 0.05)
+            s.nodes[j].du = a.du / mass + drag * (s.rules.tide * u - a.u) - edge * x
+            s.nodes[j].dv = a.dv / mass + drag * (s.rules.tide * v - a.v) - edge * y
+        }
+    }
+}
+
+priv fn gather(mut s: FastSim) {
+    let sum = 0.0
+    for i in 0..s.n {
+        let vx = s.flip * s.vxs[i]
+        let vy = s.flip * s.vys[i]
+        for k in (4 * i)..(4 * i + 4) {
+            let a = s.nodes[s.ids[k]]
+            vx += s.weights[k] * ((1.0 - s.flip) * a.u + a.du)
+            vy += s.weights[k] * ((1.0 - s.flip) * a.v + a.dv)
+        }
+        vx += s.ax[i]
+        vy += s.ay[i]
+        let speed = std.f64.sqrt(vx * vx + vy * vy)
+        let scale = if speed > s.vmax { s.vmax / speed } else { 1.0 }
+        s.vxs[i] = vx * scale
+        s.vys[i] = vy * scale
+        s.xs[i] += s.vxs[i]
+        s.ys[i] += s.vys[i]
+        sum += speed * scale
+    }
+    s.mean_speed = sum / s.n.to_f64()
+}
+
+priv fn fast_step(mut s: FastSim) {
+    neighbors(mut s)
+    forces(mut s)
+    ecology(mut s)
+    pressure(mut s)
+    gather(mut s)
+    s.bonds = 0
+    for i in 0..s.n {
+        let j = s.life[i].parent
+        if j != i && s.kinds[j] == s.kinds[i] && (s.kinds[i] == PLANT || s.life[j].family == s.life[i].family) {
+            s.bonds += 1
+        }
+    }
+    s.tick += 1
+    scatter(mut s)
+}
+
+test "negative coordinates floor and isolated droplets only touch four nodes each" {
+    assert floor_cell(-0.2) == -1
+    assert floor_cell(-1.0) == -1
+    let s = fast_init(2, 1.0)
+    s.xs[0] = -100000.25 * s.hh
+    s.xs[1] = 100000.25 * s.hh
+    scatter(mut s)
+    assert s.nodes.len() == 8
+    s.xs[1] = s.xs[0]
+    s.ys[1] = s.ys[0]
+    scatter(mut s)
+    assert s.nodes.len() == 4
+}
+
+test "scatter conserves mass and horizontal momentum" {
+    let s = fast_init(300, 10.0)
+    let mass = 0.0
+    let delta = 0.0
+    for j in 0..s.nodes.len() {
+        mass += s.nodes[j].mass
+        delta += s.nodes[j].mass * s.nodes[j].u
+    }
+    for i in 0..s.n { delta -= s.vxs[i] }
+    assert mass > 299.999999 && mass < 300.000001
+    assert delta > -0.000001 && delta < 0.000001
+}
+
+test "pressure cannot kick a stationary cluster on a grid knot" {
+    let s = fast_init(5, 1.0)
+    s.rules.tide = 0.0
+    for i in 0..s.n {
+        s.xs[i] = 0.0
+        s.ys[i] = 0.0
+        s.vxs[i] = 0.0
+        s.vys[i] = 0.0
+    }
+    scatter(mut s)
+    fast_step(mut s)
+    assert s.mean_speed == 0.0
+}
+
+test "PIC averages opposite velocities while FLIP preserves their difference" {
+    let s = fast_init(2, 1.0)
+    for i in 0..2 {
+        s.xs[i] = 0.0
+        s.ys[i] = 0.0
+        s.vys[i] = 0.0
+    }
+    s.vxs[0] = 0.1
+    s.vxs[1] = -0.1
+    scatter(mut s)
+    s.flip = 0.0
+    gather(mut s)
+    assert s.mean_speed == 0.0
+    s.vxs[0] = 0.1
+    s.vxs[1] = -0.1
+    s.flip = 1.0
+    scatter(mut s)
+    gather(mut s)
+    assert s.vxs[0] == 0.1 && s.vxs[1] == -0.1
+}

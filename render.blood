@@ -1,0 +1,202 @@
+// Simple CPU renderer: splats every particle into an RGB framebuffer with a
+// quadratic falloff, accumulates coverage and speed (for foam), then shades
+// water over a night-sky gradient. Frames leave as 24-bit BMP bytes or as an
+// ASCII preview for terminals and logs.
+
+namespace eco.basin
+
+/// The framebuffer under construction: one coverage and one speed-coverage
+/// sample per pixel, plus the packed RGB output.
+priv struct Frame {
+    w: u64
+    h: u64
+    cov: Vec<f64>
+    fspd: Vec<f64>
+    rgb: Vec<u8>
+}
+
+priv fn make_frame(w: u64, h: u64) -> Frame {
+    let n = w * h
+    Frame {
+        w: w
+        h: h
+        cov: Vec.filled<f64>(n, 0.0)
+        fspd: Vec.filled<f64>(n, 0.0)
+        rgb: Vec.filled<u8>(n * 3, 0)
+    }
+}
+
+/// Splat one particle: quadratic falloff disc, coverage plus speed-weighted
+/// coverage so fast spray turns into foam.
+priv fn splat(mut f: Frame , px: f64, py: f64, radius_px: f64, speed: f64) {
+    let r = radius_px
+    let r2 = r * r
+    let x0 = iclamp((px - r).to_i64(), 0, (f.w - 1).to_i64()).to_u64()
+    let x1 = iclamp((px + r).to_i64(), 0, (f.w - 1).to_i64()).to_u64()
+    let y0 = iclamp((py - r).to_i64(), 0, (f.h - 1).to_i64()).to_u64()
+    let y1 = iclamp((py + r).to_i64(), 0, (f.h - 1).to_i64()).to_u64()
+    for yy in y0..(y1 + 1) {
+        for xx in x0..(x1 + 1) {
+            let dx = xx.to_f64() - px
+            let dy = yy.to_f64() - py
+            let d2 = dx * dx + dy * dy
+            if d2 < r2 {
+                let q = 1.0 - d2 / r2
+                let wgt = q * q
+                let o = yy * f.w + xx
+                f.cov[o] += wgt
+                f.fspd[o] += wgt * speed
+            }
+        }
+    }
+}
+
+/// Render the whole body of water into a w x h frame. `scale` maps world
+/// units to pixels; particles outside the world are simply not drawn.
+priv fn render_water(s: Sim, w: u64, h: u64, scale: f64, radius_world: f64) -> Frame {
+    let f = make_frame(w, h)
+    let radius_px = radius_world * scale
+    for p in s.ps {
+        let speed = std.f64.sqrt(p.vx * p.vx + p.vy * p.vy)
+        splat(mut f, p.x * scale, p.y * scale, radius_px, speed)
+    }
+    // Shade: background gradient, water tinted by depth, foam on fast water.
+    for yy in 0..f.h {
+        let sky = yy.to_f64() / f.h.to_f64()
+        for xx in 0..f.w {
+            let o = yy * f.w + xx
+            let c = f.cov[o]
+            let a = fmin(1.0, c * 0.9)
+            let bg_r = 10.0 + 14.0 * sky
+            let bg_g = 12.0 + 16.0 * sky
+            let bg_b = 22.0 + 26.0 * sky
+            let foam = fmin(1.0, f.fspd[o] / (c + 0.001) * 2.2)
+            let depth = fmin(1.0, c * 0.30)
+            let shade = 1.0 - 0.45 * depth
+            let water_r = (34.0 + 175.0 * foam) * shade
+            let water_g = (112.0 + 120.0 * foam) * shade
+            let water_b = (196.0 + 55.0 * foam) * shade
+            let ro = o * 3
+            f.rgb[ro] = (bg_r * (1.0 - a) + water_r * a).to_u8()
+            f.rgb[ro + 1] = (bg_g * (1.0 - a) + water_g * a).to_u8()
+            f.rgb[ro + 2] = (bg_b * (1.0 - a) + water_b * a).to_u8()
+        }
+    }
+    f
+}
+
+/// 24-bit uncompressed BMP (bottom-up rows, padded to 4 bytes per row).
+priv fn bmp_encode(f: Frame) -> Vec<u8> {
+    let row_bytes = f.w * 3
+    let row_pad = (row_bytes + 3) / 4 * 4
+    let data_len = row_pad * f.h
+    let file_len = 54 + data_len
+    let b = std.bytes.Bytes.new()
+    b.push_byte('B')
+    b.push_byte('M')
+    b.push_u32_le(file_len.to_u32())
+    b.push_u32_le(0)
+    b.push_u32_le(54)
+    b.push_u32_le(40)
+    b.push_u32_le(f.w.to_u32())
+    b.push_u32_le(f.h.to_u32())
+    b.push_u16_le(1)
+    b.push_u16_le(24)
+    b.push_u32_le(0)
+    b.push_u32_le(data_len.to_u32())
+    b.push_u32_le(2835)
+    b.push_u32_le(2835)
+    b.push_u32_le(0)
+    b.push_u32_le(0)
+    for row in 0..f.h {
+        let sy = f.h - 1 - row
+        for xx in 0..f.w {
+            let o = sy * f.w + xx
+            b.push_byte(f.rgb[o * 3 + 2])
+            b.push_byte(f.rgb[o * 3 + 1])
+            b.push_byte(f.rgb[o * 3])
+        }
+        let pad = row_pad - row_bytes
+        for _p in 0..pad {
+            b.push_byte(0)
+        }
+    }
+    b.into_vec()
+}
+
+/// Coarse ASCII preview of the coverage buffer, for logs and terminals.
+priv fn ramp_char(idx: u64) -> str {
+    if idx == 0 {
+        " "
+    } else if idx == 1 {
+        "."
+    } else if idx == 2 {
+        ":"
+    } else if idx == 3 {
+        "-"
+    } else if idx == 4 {
+        "="
+    } else if idx == 5 {
+        "+"
+    } else if idx == 6 {
+        "*"
+    } else if idx == 7 {
+        "#"
+    } else if idx == 8 {
+        "%"
+    } else {
+        "@"
+    }
+}
+
+priv fn ascii_preview(f: Frame, cols: u64, rows: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    for ry in 0..rows {
+        let y = ry * f.h / rows
+        for rx in 0..cols {
+            let x = rx * f.w / cols
+            let c = f.cov[y * f.w + x]
+            let v = (c * 3.0).to_u64()
+            let idx = if v > 9 { 9 } else { v }
+            out.push_str(ramp_char(idx))
+        }
+        out.push_str("\n")
+    }
+    out.to_str() ?? ""
+}
+
+test "bmp has a valid header and size" {
+    let f = make_frame(2, 2)
+    f.rgb[0] = 255
+    let v = bmp_encode(f)
+    assert v.len() == 54 + 8 * 2
+    assert v[0] == 'B' && v[1] == 'M'
+    // Width at offset 18, little endian.
+    assert v[18] == 2 && v[19] == 0
+}
+
+test "splat accumulates coverage at the centre only" {
+    let f = make_frame(9, 9)
+    splat(mut f, 4.5, 4.5, 2.0, 1.0)
+    assert f.cov[4 * 9 + 4] > 0.0
+    assert f.cov[0] == 0.0
+}
+
+test "empty frame renders pure background" {
+    let s = Sim {
+        ps: Vec.new<Particle>()
+        ww: 10.0
+        wh: 10.0
+        hh: 2.0
+        cols: 6
+        rows: 6
+        head: Vec.new<i64>()
+        nxt: Vec.new<i64>()
+    }
+    let f = render_water(s, 20, 10, 2.0, 1.0)
+    let any_blue = false
+    for o in 0..200 {
+        if f.rgb[o * 3 + 2] > 100 { any_blue = true }
+    }
+    assert !any_blue
+}

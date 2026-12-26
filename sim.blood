@@ -1,0 +1,406 @@
+// Particle-based water: Clavet et al. double-density relaxation with a
+// uniform-grid neighbour search. Fixed timestep (one step = dt = 1), so all
+// constants are per-step. Positions live in world units; the world is the
+// simulation box [0..width] x [0..height] with y pointing down.
+
+namespace eco.basin
+
+priv fn fabs(x: f64) -> f64 { if x < 0.0 { 0.0 - x } else { x } }
+
+priv fn fmin(a: f64, b: f64) -> f64 { if a < b { a } else { b } }
+
+priv fn fmax(a: f64, b: f64) -> f64 { if a > b { a } else { b } }
+
+priv fn iclamp(x: i64, lo: i64, hi: i64) -> i64 {
+    if x < lo {
+        lo
+    } else if x > hi {
+        hi
+    } else {
+        x
+    }
+}
+
+// Deterministic hash in [0,1): xorshift mixing only (no multiplying overflow).
+priv fn hash01(seed: u64) -> f64 {
+    let a = seed ^ (seed >> 33)
+    let b = a ^ (a >> 17)
+    let c = b ^ (b >> 7)
+    (c % 16777216).to_f64() / 16777216.0
+}
+
+/// One water particle. `px`/`py` hold the previous-step position so velocity
+/// can be recomputed from the relaxed position (PBD style).
+@derive(Copy)
+priv struct Particle {
+    x: f64
+    y: f64
+    px: f64
+    py: f64
+    vx: f64
+    vy: f64
+    rho: f64 = 0.0
+    rhon: f64 = 0.0
+}
+
+/// Water simulation state: particles, box size, solver knobs and the grid.
+priv struct Sim {
+    ps: Vec<Particle>
+    ww: f64
+    wh: f64
+    hh: f64
+    cols: u64
+    rows: u64
+    head: Vec<i64>
+    nxt: Vec<i64>
+    gravity: f64 = 0.07
+    k: f64 = 0.08
+    k_near: f64 = 0.15
+    rho0: f64 = 0.0
+    sigma: f64 = 0.35
+    beta: f64 = 0.05
+    drag: f64 = 0.95
+    calibrated: bool = false
+}
+
+/// A dam-break column of water: a jittered lattice block anchored bottom-left.
+/// Returns the initialised sim; call `calibrate` before stepping.
+priv fn make_dam(width: f64, height: f64, spacing: f64) -> Sim {
+    let h = spacing * 2.0
+    let s = Sim {
+        ps: Vec.new<Particle>()
+        ww: width
+        wh: height
+        hh: h
+        cols: 0
+        rows: 0
+        head: Vec.new<i64>()
+        nxt: Vec.new<i64>()
+    }
+    let x0 = width * 0.12
+    let y1 = height - 0.05
+    let block_w = width * 0.32
+    let block_h = height * 0.55
+    let y0 = y1 - block_h
+    let ix = block_w / spacing
+    let iy = block_h / spacing
+    for gy in 0..iy.to_u64() {
+        for gx in 0..ix.to_u64() {
+            let jx = hash01(gy * 131 + gx * 977 + 11) - 0.5
+            let jy = hash01(gy * 733 + gx * 61 + 3) - 0.5
+            s.ps.push(Particle {
+                x: x0 + gx.to_f64() * spacing + jx * 0.1
+                y: y0 + gy.to_f64() * spacing + jy * 0.1
+                px: 0.0
+                py: 0.0
+                vx: 0.0
+                vy: 0.0
+            })
+        }
+    }
+    let n = s.ps.len()
+    for i in 0..n {
+        s.ps[i].px = s.ps[i].x
+        s.ps[i].py = s.ps[i].y
+    }
+    s.cols = (width / h).to_u64() + 1
+    s.rows = (height / h).to_u64() + 1
+    s.head = Vec.filled<i64>(s.cols * s.rows, -1)
+    s.nxt = Vec.filled<i64>(n, -1)
+    rebuild_grid(mut s)
+    s
+}
+
+/// Measure the density of the settled lattice and set the rest density to 90%
+/// of it, so the configured stiffness always matches the actual packing.
+priv fn calibrate(mut s: Sim ) {
+    rebuild_grid(mut s)
+    let sum: f64 = 0.0
+    let count: f64 = 0.0
+    compute_densities(mut s)
+    for i in 0..s.ps.len() {
+        let p = s.ps[i]
+        let deep = p.y > s.wh * 0.5 && p.x > s.hh * 1.5 && p.x < s.ww - s.hh * 1.5
+        if deep {
+            sum += p.rho
+            count += 1.0
+        }
+    }
+    let avg = if count > 0.0 { sum / count } else { 1.0 }
+    s.rho0 = avg
+    s.calibrated = true
+}
+
+priv fn rebuild_grid(mut s: Sim ) {
+    for h in mut s.head {
+        h = -1
+    }
+    for i in 0..s.ps.len() {
+        let c = cell_of(s, s.ps[i].x, s.ps[i].y)
+        s.nxt[i] = s.head[c]
+        s.head[c] = i.to_i64()
+    }
+}
+
+priv fn cell_of(s: Sim, x: f64, y: f64) -> u64 {
+    let cx = iclamp((x / s.hh).to_i64(), 0, (s.cols - 1).to_i64()).to_u64()
+    let cy = iclamp((y / s.hh).to_i64(), 0, (s.rows - 1).to_i64()).to_u64()
+    cy * s.cols + cx
+}
+
+// Walk helper state kept explicit: callers iterate the 9 surrounding cells
+// and follow the intrusive linked list in `head`/`nxt`.
+
+/// Viscosity impulses (Clavet section 5.4): damp close approaching pairs.
+/// Each unordered pair is visited twice (once per direction), so the impulse
+/// is halved here to apply exactly once per pair.
+priv fn viscosity(mut s: Sim ) {
+    let h = s.hh
+    let h2 = h * h
+    for i in 0..s.ps.len() {
+        let pi = s.ps[i]
+        let c = cell_of(s, pi.x, pi.y)
+        let cx = (c % s.cols).to_i64()
+        let cy = (c / s.cols).to_i64()
+        for oy in 0..3 {
+            let gy = cy + oy.to_i64() - 1
+            if gy < 0 || gy >= s.rows.to_i64() { continue }
+            for ox in 0..3 {
+                let gx = cx + ox.to_i64() - 1
+                if gx < 0 || gx >= s.cols.to_i64() { continue }
+                let j = s.head[gy.to_u64() * s.cols + gx.to_u64()]
+                while j >= 0 {
+                    let u64_j = j.to_u64()
+                    if u64_j != i {
+                        let pj = s.ps[u64_j]
+                        let dx = pj.x - pi.x
+                        let dy = pj.y - pi.y
+                        let r2 = dx * dx + dy * dy
+                        if r2 < h2 && r2 > 0.0000000001 {
+                            let r = std.f64.sqrt(r2)
+                            let q = 1.0 - r / h
+                            let nx = dx / r
+                            let ny = dy / r
+                            let cur_i = s.ps[i]
+                            let u = (cur_i.vx - pj.vx) * nx + (cur_i.vy - pj.vy) * ny
+                            if u > 0.0 {
+                                let imp = 0.5 * q * (s.sigma * u + s.beta * u * u)
+                                s.ps[i].vx -= imp * nx
+                                s.ps[i].vy -= imp * ny
+                                s.ps[u64_j].vx += imp * nx
+                                s.ps[u64_j].vy += imp * ny
+                            }
+                        }
+                    }
+                    j = s.nxt[u64_j]
+                }
+            }
+        }
+    }
+}
+
+/// Density pass: rho = sum q^2, rho_near = sum q^3 over neighbours.
+priv fn compute_densities(mut s: Sim ) {
+    let h = s.hh
+    let h2 = h * h
+    for i in 0..s.ps.len() {
+        let pi = s.ps[i]
+        let rho = 0.0
+        let rhon = 0.0
+        let c = cell_of(s, pi.x, pi.y)
+        let cx = (c % s.cols).to_i64()
+        let cy = (c / s.cols).to_i64()
+        for oy in 0..3 {
+            let gy = cy + oy.to_i64() - 1
+            if gy < 0 || gy >= s.rows.to_i64() { continue }
+            for ox in 0..3 {
+                let gx = cx + ox.to_i64() - 1
+                if gx < 0 || gx >= s.cols.to_i64() { continue }
+                let j = s.head[gy.to_u64() * s.cols + gx.to_u64()]
+                while j >= 0 {
+                    let u64_j = j.to_u64()
+                    if u64_j != i {
+                        let pj = s.ps[u64_j]
+                        let dx = pj.x - pi.x
+                        let dy = pj.y - pi.y
+                        let r2 = dx * dx + dy * dy
+                        if r2 < h2 {
+                            let r = std.f64.sqrt(r2)
+                            let q = 1.0 - r / h
+                            rho += q * q
+                            rhon += q * q * q
+                        }
+                    }
+                    j = s.nxt[u64_j]
+                }
+            }
+        }
+        s.ps[i].rho = rho
+        s.ps[i].rhon = rhon
+    }
+}
+
+/// Double-density relaxation (Clavet section 4.2.2): convert pressure into
+/// pairwise position displacements. Gauss-Seidel style, in place.
+priv fn relax(mut s: Sim ) {
+    let h = s.hh
+    let h2 = h * h
+    let d_max = 0.15 * h
+    let move_cap = 0.3 * h
+    for i in 0..s.ps.len() {
+        let pi = s.ps[i]
+        let press = s.k * 0.5 * (pi.rho - s.rho0)
+        let press_near = s.k_near * 0.5 * pi.rhon
+        let dxs = 0.0
+        let dys = 0.0
+        let c = cell_of(s, pi.x, pi.y)
+        let cx = (c % s.cols).to_i64()
+        let cy = (c / s.cols).to_i64()
+        for oy in 0..3 {
+            let gy = cy + oy.to_i64() - 1
+            if gy < 0 || gy >= s.rows.to_i64() { continue }
+            for ox in 0..3 {
+                let gx = cx + ox.to_i64() - 1
+                if gx < 0 || gx >= s.cols.to_i64() { continue }
+                let j = s.head[gy.to_u64() * s.cols + gx.to_u64()]
+                while j >= 0 {
+                    let u64_j = j.to_u64()
+                    if u64_j != i {
+                        let pj = s.ps[u64_j]
+                        let dx = pj.x - pi.x
+                        let dy = pj.y - pi.y
+                        let r2 = dx * dx + dy * dy
+                        if r2 < h2 && r2 > 0.0000000001 {
+                            let r = std.f64.sqrt(r2)
+                            let q = 1.0 - r / h
+                            let d = fmax(-d_max, fmin(d_max, press * q + press_near * q * q))
+                            let nx = dx / r
+                            let ny = dy / r
+                            s.ps[u64_j].x += 0.5 * d * nx
+                            s.ps[u64_j].y += 0.5 * d * ny
+                            dxs -= 0.5 * d * nx
+                            dys -= 0.5 * d * ny
+                        }
+                    }
+                    j = s.nxt[u64_j]
+                }
+            }
+        }
+        let dl = std.f64.sqrt(dxs * dxs + dys * dys)
+        if dl > move_cap && dl > 0.0 {
+            let scale = move_cap / dl
+            dxs *= scale
+            dys *= scale
+        }
+        s.ps[i].x += dxs
+        s.ps[i].y += dys
+    }
+}
+
+/// Keep every particle inside the box. Clamping the position (instead of
+/// bouncing the velocity) makes walls perfectly inelastic and stable.
+priv fn walls(mut s: Sim ) {
+    let e = 0.02
+    for p in mut s.ps {
+        p.x = fmax(e, fmin(s.ww - e, p.x))
+        p.y = fmax(e, fmin(s.wh - e, p.y))
+    }
+}
+
+/// Advance the water by one step. Order follows the paper: gravity,
+/// viscosity, predict, relax, collide, rederive velocity.
+priv fn step(mut s: Sim ) {
+    if !s.calibrated {
+        calibrate(mut s)
+    }
+    let v_max = 0.45 * s.hh
+    for p in mut s.ps {
+        p.vy += s.gravity
+        p.px = p.x
+        p.py = p.y
+        p.x += p.vx
+        p.y += p.vy
+    }
+    viscosity(mut s)
+    rebuild_grid(mut s)
+    compute_densities(mut s)
+    relax(mut s)
+    walls(mut s)
+    for p in mut s.ps {
+        let vx = p.x - p.px
+        let vy = p.y - p.py
+        let sp2 = vx * vx + vy * vy
+        if sp2 > v_max * v_max {
+            let sc = v_max / std.f64.sqrt(sp2)
+            p.vx = vx * sc
+            p.vy = vy * sc
+        } else {
+            p.vx = vx
+            p.vy = vy
+        }
+        p.vx *= s.drag
+        p.vy *= s.drag
+    }
+}
+
+/// Mean speed of the body: the settle meter used by tests and the report.
+priv fn mean_speed(s: Sim) -> f64 {
+    if s.ps.is_empty() { return 0.0 }
+    let acc = 0.0
+    for p in s.ps {
+        acc += std.f64.sqrt(p.vx * p.vx + p.vy * p.vy)
+    }
+    acc / s.ps.len().to_f64()
+}
+
+/// Centre of mass y: starts high for a dam, ends low once the water pools.
+priv fn com_y(s: Sim) -> f64 {
+    if s.ps.is_empty() { return 0.0 }
+    let acc = 0.0
+    for p in s.ps {
+        acc += p.y
+    }
+    acc / s.ps.len().to_f64()
+}
+
+test "hash01 stays in [0,1)" {
+    for i in 0..1000 {
+        let v = hash01(i)
+        assert v >= 0.0 && v < 1.0
+    }
+}
+
+test "grid cells stay in bounds at the corners" {
+    let s = make_dam(40.0, 24.0, 1.0)
+    assert cell_of(s, 0.0, 0.0) < s.cols * s.rows
+    assert cell_of(s, s.ww, s.wh) < s.cols * s.rows
+    assert cell_of(s, -5.0, 100.0) < s.cols * s.rows
+}
+
+test "calibration finds a positive rest density" {
+    let s = make_dam(40.0, 24.0, 1.0)
+    calibrate(mut s)
+    assert s.rho0 > 0.0
+}
+
+test "dam break settles into the basin" {
+    let s = make_dam(40.0, 24.0, 1.0)
+    let y_start = com_y(s)
+    for _ in 0..400 {
+        step(mut s)
+    }
+    // Water ended up lower than it started and is nearly at rest.
+    assert com_y(s) > y_start
+    assert mean_speed(s) < 0.05
+}
+
+test "particles never escape the box" {
+    let s = make_dam(30.0, 20.0, 1.2)
+    for _ in 0..150 {
+        step(mut s)
+        for p in s.ps {
+            assert p.x >= 0.0 && p.x <= s.ww
+            assert p.y >= 0.0 && p.y <= s.wh
+        }
+    }
+}

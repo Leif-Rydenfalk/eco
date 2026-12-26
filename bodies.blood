@@ -1,0 +1,189 @@
+// Animal bodies are stars. A core pays for its appendages, which transmit
+// impulses through damped joints. A detached appendage becomes detritus.
+namespace eco
+
+priv const CORE: u64 = 0
+priv const FIN: u64 = 1
+priv const JAW: u64 = 2
+priv const ARMOR: u64 = 3
+
+priv fn animal(k: u64) -> bool {
+    k == GRAZER || k == HUNTER || k == SCAVENGER
+}
+
+priv fn attach(mut s: FastSim, core: u64, child: u64, part: u64) {
+    let a = s.life[core]
+    s.life[child] = newborn(child, a.strain)
+    s.life[child].parent = core
+    s.life[child].organ = part
+    s.life[child].family = a.family
+    s.life[child].generation = a.generation
+    s.life[child].rest = (0.49 + 0.08 * trait_at(a.strain, 3)) * s.hh
+    s.kinds[child] = s.kinds[core]
+    s.life[child].energy = 0.16
+    s.life[core].parts += 1
+}
+
+priv fn bodies(mut s: FastSim) {
+    for i in 0..s.n {
+        s.life[i].parts = 0
+        s.life[i].has_jaw = false
+        s.life[i].has_fin = false
+        s.life[i].shield = 0.0
+    }
+    for i in 0..s.n {
+        let l = s.life[i]
+        if l.organ == CORE { continue }
+        let j = l.parent
+        if j == i || s.life[j].organ != CORE || s.kinds[i] != s.kinds[j] || s.life[j].family != l.family {
+            recycle(mut s, i, DECAY)
+            continue
+        }
+        spring(mut s, i)
+        if s.life[i].parent == i {
+            recycle(mut s, i, DECAY)
+            continue
+        }
+        s.life[j].parts += 1
+        if l.organ == JAW { s.life[j].has_jaw = true }
+        if l.organ == ARMOR {
+            s.life[j].shield += 0.12 + 0.10 * trait_at(l.strain, 5)
+        } else if l.organ == FIN {
+            s.life[j].has_fin = true
+            let beat = 0.0012 * std.f64.sin(s.tick.to_f64() * 0.063 + i.to_f64())
+            s.ax[i] += beat * (s.ys[i] - s.ys[j])
+            s.ay[i] -= beat * (s.xs[i] - s.xs[j])
+        }
+    }
+}
+
+// Bites cost energy, deliver a recoil pair and respect armor. Each target
+// can be consumed only once. Digestion takes place over later steps.
+priv fn bite(mut s: FastSim, core: u64, mouth: u64, prey: u64) {
+    let victim = s.life[prey]
+    let kind = s.kinds[prey]
+    if animal(kind) {
+        let dx = s.xs[prey] - s.xs[mouth]
+        let dy = s.ys[prey] - s.ys[mouth]
+        let push = 0.009
+        s.ax[prey] += dx * push
+        s.ay[prey] += dy * push
+        s.ax[mouth] -= dx * push
+        s.ay[mouth] -= dy * push
+        s.fights += 1
+        let strength = 0.32 + 0.18 * trait_at(s.life[core].strain, 5)
+        s.life[core].energy -= 0.024
+        s.life[prey].health -= strength / (1.0 + victim.shield)
+        s.life[core].health -= 0.02 + victim.shield * 0.11
+        if s.life[prey].health > 0.0 { return }
+        s.deaths += 1
+    }
+    let yield_energy = if kind == FOOD { 0.20 } else if kind == DECAY { 0.26 } else { 0.28 + 0.32 * std.num.min(1.0, victim.energy) }
+    s.life[core].gut += yield_energy
+    recycle(mut s, prey, FOOD)
+    s.meals += 1
+}
+
+priv fn forage(mut s: FastSim, mouth: u64, core: u64) {
+    let l = s.life[mouth]
+    let j = l.target
+    if s.life[core].health <= 0.0 || j == mouth || !edible(s.kinds[core], s.kinds[j]) || s.life[j].age <= 15 { return }
+    let a = s.life[core]
+    if s.life[j].family == a.family && animal(s.kinds[j]) { return }
+    let reach = if l.organ == JAW { 0.54 } else { 0.44 }
+    if l.distance < reach && a.energy < 1.15 && a.gut < 0.32 && a.cooldown == 0 {
+        bite(mut s, core, mouth, j)
+        s.life[core].cooldown = 12
+    } else if a.energy < 1.0 {
+        let thrust = s.rules.swim * (1.1 - a.energy) * (1.0 + trait_at(a.strain, 0))
+        s.ax[mouth] += thrust * (s.xs[j] - s.xs[mouth])
+        s.ay[mouth] += thrust * (s.ys[j] - s.ys[mouth])
+    }
+}
+
+priv fn develop(mut s: FastSim, i: u64) {
+    let a = s.life[i]
+    let k = a.vacant
+    if a.health <= 0.0 || a.age < 50 || k == i || s.kinds[k] != FOOD || s.life[k].age <= 30 { return }
+    if a.parts < 2 + a.strain % 3 && a.energy > 0.52 {
+        let part = if !a.has_jaw { JAW } else if !a.has_fin { FIN } else { ARMOR }
+        attach(mut s, i, k, part)
+        s.life[i].energy -= 0.18
+        return
+    }
+    if a.energy < 0.92 || a.digested < 0.35 || a.age < 130 || a.parts < 2 { return }
+    let mutate = (i + s.tick) % 7 == 0
+    let strain = if mutate { a.strain ^ (1 << ((i + a.age) % 8)) } else { a.strain }
+    s.life[k] = newborn(k, strain)
+    s.life[k].family = a.family
+    s.life[k].generation = a.generation + 1
+    s.life[k].energy = 0.42
+    s.life[i].energy -= 0.49
+    s.life[i].digested -= 0.35
+    s.kinds[k] = s.kinds[i]
+    s.births += 1
+    s.offspring += 1
+    if mutate { s.mutations += 1 }
+}
+
+priv fn metabolism(mut s: FastSim, i: u64) {
+    let l = s.life[i]
+    let amount = std.num.min(l.gut, 0.006 + 0.003 * trait_at(l.strain, 2))
+    s.life[i].gut -= amount
+    s.life[i].digested += amount
+    let upkeep = (1.0 + l.parts.to_f64() * 0.12) * s.rules.hunger
+    s.life[i].energy += 0.84 * amount - upkeep
+    if l.cooldown > 0 { s.life[i].cooldown -= 1 }
+    if l.health > 0.0 && l.health < 1.0 && l.energy > 0.7 {
+        s.life[i].health = std.num.min(1.0, l.health + 0.002)
+        s.life[i].energy -= 0.0007
+    }
+}
+
+test "eating funds a descendant only after digestion" {
+    let s = fast_init(5, 2.0)
+    s.kinds[0] = GRAZER
+    s.kinds[1] = PLANT
+    s.kinds[2] = FOOD
+    s.life[0].energy = 1.10
+    s.life[0].age = 200
+    s.life[1].energy = 1.0
+    s.life[2].age = 80
+    attach(mut s, 0, 3, FIN)
+    attach(mut s, 0, 4, JAW)
+    s.life[0].vacant = 2
+    bite(mut s, 0, 4, 1)
+    develop(mut s, 0)
+    assert s.offspring == 0 && s.life[0].gut > 0.0
+    for _i in 0..110 { metabolism(mut s, 0) }
+    develop(mut s, 0)
+    assert s.offspring == 1 && s.life[2].generation == 1
+    assert s.life[2].family == s.life[0].family
+    assert s.life[0].gut == 0.0
+}
+
+test "armor reduces injury and recoils against the attacker" {
+    let s = fast_init(3, 1.0)
+    s.kinds[0] = HUNTER
+    s.kinds[1] = GRAZER
+    s.kinds[2] = GRAZER
+    s.life[2].shield = 0.3
+    bite(mut s, 0, 0, 1)
+    bite(mut s, 0, 0, 2)
+    assert s.life[2].health > s.life[1].health
+    assert s.life[0].health < 1.0 && s.fights == 2
+}
+
+test "lethal recoil cannot be healed or leave a newborn" {
+    let s = fast_init(2, 1.0)
+    s.kinds[0] = HUNTER
+    s.life[0].health = 0.0
+    s.life[0].energy = 1.0
+    s.life[0].age = 200
+    s.life[0].vacant = 1
+    s.kinds[1] = FOOD
+    s.life[1].age = 40
+    metabolism(mut s, 0)
+    develop(mut s, 0)
+    assert s.life[0].health == 0.0 && s.kinds[1] == FOOD
+}

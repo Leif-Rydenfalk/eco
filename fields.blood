@@ -1,0 +1,174 @@
+// foreman/win-8582.2
+namespace eco
+
+/// Sample a dimensionless target current. Normalize x and y by the same
+/// length (typically the dish radius). The phase t is in radians. A slow
+/// clock such as 0.001 radians per step gives long ambient wave periods.
+/// The solver controls how quickly particles follow this velocity.
+/// Modes wrap every 25. A smooth speed limit keeps direction intact.
+pub fn current(mode: u64, x: f64, y: f64, t: f64) -> (f64, f64) {
+    let (u, v) = flow_sample(mode % 25, x, y, t)
+    let scale = 1.0 / std.f64.sqrt(1.0 + u * u + v * v)
+    (u * scale, v * scale)
+}
+
+// A vortex with a finite core. Reverse the sign for opposite circulation.
+priv fn eddy(x: f64, y: f64) -> (f64, f64) {
+    let k = 0.38 / (0.055 + x * x + y * y)
+    (-y * k, x * k)
+}
+
+priv fn flow_sample(mode: u64, x: f64, y: f64, t: f64) -> (f64, f64) {
+    // 0 · Ambient waves. Two transverse waves pass through one another.
+    if mode == 0 {
+        return (0.56 * std.f64.sin(3.2 * y + t), 0.47 * std.f64.sin(2.7 * x - 0.73 * t))
+    }
+    let r2 = x * x + y * y
+    // 1 · Single eddy. Finite core, weaker circulation at the rim.
+    if mode == 1 { return eddy(x, y) }
+    // 2 · Radial ripples. Phase propagates outward with no singularity at the centre.
+    if mode == 2 {
+        let k = std.f64.sin(11.0 * std.f64.sqrt(0.01 + r2) - t)
+        return (x * k, y * k)
+    }
+    // 3 · Rotating saddle. Alternate axes of extension and compression.
+    if mode == 3 {
+        let (sn, cs) = std.f64.sin_cos(t)
+        return (cs * x + sn * y, sn * x - cs * y)
+    }
+    // 4 · Sliding layers. A shear interface migrates between two streams.
+    if mode == 4 {
+        let d = y - 0.28 * std.f64.sin(t)
+        return (d / std.f64.sqrt(0.028 + d * d), 0.0)
+    }
+    // 5 · Meandering jet. Velocity follows the tangent to the channel.
+    if mode == 5 {
+        let (sn, cs) = std.f64.sin_cos(4.0 * x - t)
+        let d = y - 0.22 * sn
+        let u = 1.0 / (1.0 + 40.0 * d * d)
+        return (u, 0.88 * cs * u)
+    }
+    // 6 · Vortex dipole. Opposing spins entrain a central stream.
+    if mode == 6 {
+        let (a, b) = eddy(x - 0.36, y)
+        let (c, d) = eddy(x + 0.36, y)
+        return (a - c, b - d)
+    }
+    // 7 · Orbiting pair. Two like-signed cores exchange places.
+    if mode == 7 {
+        let (sn, cs) = std.f64.sin_cos(0.5 * t)
+        let (a, b) = eddy(x - 0.4 * cs, y - 0.4 * sn)
+        let (c, d) = eddy(x + 0.4 * cs, y + 0.4 * sn)
+        return (a + c, b + d)
+    }
+    // 8 · Taylor–Green cells. Neighbouring rolls counter-rotate.
+    if mode == 8 {
+        let (sx, cx) = std.f64.sin_cos(6.0 * x)
+        let (sy, cy) = std.f64.sin_cos(6.0 * y)
+        return (sx * cy, -cx * sy)
+    }
+    // 9 · Double gyre. A moving separatrix exchanges fluid between basins.
+    if mode == 9 {
+        let a = 0.22 * std.f64.sin(t)
+        let (sx, cx) = std.f64.sin_cos(3.14159265358979 * (x + a * (x * x - 1.0)))
+        let (sy, cy) = std.f64.sin_cos(1.5707963267949 * (y + 1.0))
+        return (-0.5 * sx * cy, cx * sy * (1.0 + 2.0 * a * x))
+    }
+    // 10 · Tidal channel. Channel flow reverses and slows at both banks.
+    if mode == 10 { return ((1.0 - y * y) * std.f64.cos(t), 0.0) }
+    // 11 · Annular current. Motion is concentrated in a narrow belt.
+    if mode == 11 {
+        let d = r2 - 0.42
+        let k = 1.8 / (1.0 + 68.0 * d * d)
+        return (-y * k, x * k)
+    }
+    // 12 · Source and sink. Deflect the fluid around two finite poles.
+    if mode == 12 {
+        let (a, b) = eddy(x + 0.52, y)
+        let (c, d) = eddy(x - 0.52, y)
+        return (b - d, c - a)
+    }
+    // 13 · Spiral drain. Inward drift plus a circulating core.
+    if mode == 13 {
+        let k = 0.36 / (0.085 + r2)
+        return ((-y - 0.4 * x) * k, (x - 0.4 * y) * k)
+    }
+    // 14 · Standing wave. Fixed nodes with oscillating displacement.
+    if mode == 14 {
+        let k = std.f64.cos(t)
+        return (k * std.f64.sin(5.0 * x), k * std.f64.sin(5.0 * y))
+    }
+    // 15 · Wobbling solid rotation. Angular speed is uniform before limiting.
+    if mode == 15 {
+        let k = std.f64.sin(t)
+        return (-k * y, k * x)
+    }
+    // 16 · Counter-rotating bands. Shear across a circular interface.
+    if mode == 16 {
+        let k = 3.0 * (r2 - 0.48)
+        return (-k * y, k * x)
+    }
+    // 17 · Six-sector strain. Gradient of a cubic harmonic potential.
+    if mode == 17 { return (x * x - y * y, -2.0 * x * y) }
+    // 18 · Alternating shear. Perpendicular layers take turns stretching fluid.
+    if mode == 18 {
+        let a = 0.5 + 0.5 * std.f64.sin(t)
+        return (a * std.f64.sin(5.0 * y), (1.0 - a) * std.f64.sin(5.0 * x))
+    }
+    // 19 · Travelling rolls. A moving train of counter-rotating eddies.
+    if mode == 19 {
+        let (sn, cs) = std.f64.sin_cos(8.0 * x - t)
+        return (-0.25 * y * sn, -(1.0 - y * y) * cs)
+    }
+    // 20 · Travelling compression. A longitudinal pulse train along a diagonal.
+    if mode == 20 {
+        let a = 0.6 * std.f64.sin(4.5 * (x + y) - t)
+        return (a, a)
+    }
+    // 21 · Blinking vortices. Smoothly exchange strength between fixed cores.
+    if mode == 21 {
+        let k = 0.5 + 0.5 * std.f64.cos(t)
+        let (a, b) = eddy(x - 0.43, y)
+        let (c, d) = eddy(x + 0.43, y)
+        return (k * a + (1.0 - k) * c, k * b + (1.0 - k) * d)
+    }
+    // 22 · Nozzle. Contract across the flow as the stream accelerates.
+    if mode == 22 {
+        let d = 0.08 + x * x
+        return (0.65 + 0.55 * x / std.f64.sqrt(d), -0.044 * y / (d * std.f64.sqrt(d)))
+    }
+    // 23 · Plume. Entrain particles below and fan them out above.
+    if mode == 23 {
+        let k = 1.0 / (1.0 + 14.0 * x * x)
+        return (-3.0 * x * y * k, 0.22 - k)
+    }
+    // 24 · Multiscale drift. Curl of three oblique Fourier components.
+    let a = 0.28 * std.f64.sin(2.0 * x + y + t)
+    let b = 0.09 * std.f64.sin(5.0 * y - 3.0 * x + 0.7 * t)
+    let c = 0.025 * std.f64.sin(9.0 * x + 11.0 * y - 1.8 * t)
+    (a + 5.0 * b + 11.0 * c, -2.0 * a + 3.0 * b - 9.0 * c)
+}
+
+test "all ambient currents remain finite and bounded across the dish" {
+    for mode in 0..25 {
+        let active = false
+        for i in 0..9 {
+            let x = (i % 3).to_f64() - 1.0
+            let y = (i / 3).to_f64() - 1.0
+            let (u, v) = current(mode, x, y, 0.31 * i.to_f64())
+            let speed2 = u * u + v * v
+            assert std.f64.is_finite(speed2) && speed2 < 1.0
+            if speed2 > 0.00001 { active = true }
+        }
+        assert active
+    }
+}
+
+test "waves start still at centre and vortex is tangential" {
+    let (u, v) = current(0, 0.0, 0.0, 0.0)
+    assert u == 0.0 && v == 0.0
+    let (a, b) = current(1, 0.5, 0.25, 0.0)
+    assert std.f64.abs(0.5 * a + 0.25 * b) < 0.000001
+    let (c, d) = current(26, 0.5, 0.25, 0.0)
+    assert c == a && d == b
+}

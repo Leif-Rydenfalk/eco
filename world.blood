@@ -1,0 +1,445 @@
+// eco · native Blood particle world
+namespace eco
+
+priv const GOLDEN: f64 = 2.399963229728653
+priv const MIX: u64 = 11400714819323198485
+priv const PARTICLES: u64 = 10000
+priv const BALL_R: f64 = 42.0
+priv const FB_W: u64 = 1840
+priv const FB_H: u64 = 1120
+priv const HALF_Y: f64 = 50.0
+priv const SUBSTEPS: u64 = 1
+
+// A cached list of integer offsets per outline. Reuse an opaque black
+// texture and clear only the pixels touched on the previous frame.
+@derive(Copy)
+priv struct Dot { x: i64, y: i64 }
+
+priv struct Canvas {
+    pixels: Vec<u8>
+    dirty: Vec<u64>
+    outlines: Vec<Vec<Dot>>
+    palette: Vec<u64>
+}
+
+priv fn circle(r: i64) -> Vec<Dot> {
+    let offsets: Vec<Dot> = []
+    for iy in 0..(2 * r + 1).to_u64() {
+        for ix in 0..(2 * r + 1).to_u64() {
+            let x = ix.to_i64() - r
+            let y = iy.to_i64() - r
+            let d = x * x + y * y
+            if d > 0 && d >= r * r - r && d <= r * r + r {
+                offsets.push(Dot { x: x, y: y })
+            }
+        }
+    }
+    offsets
+}
+
+priv fn canvas() -> Canvas {
+    let pixels = Vec.filled<u8>(FB_W * FB_H * 4, 0)
+    for i in 0..(FB_W * FB_H) { pixels[4 * i + 3] = 255 }
+    let outlines: Vec<Vec<Dot>> = []
+    for r in 0..15 { outlines.push(circle(r.to_i64())) }
+    Canvas {
+        pixels: move pixels
+        dirty: Vec.with_capacity<u64>(360000)
+        outlines: move outlines
+        palette: [0x51e9ce, 0x7cb6ff, 0xff7668, 0xb59372, 0xa2e567, 0xd598ff]
+    }
+}
+
+priv fn ring(mut pixels: Vec<u8>, mut dirty: Vec<u64>, dots: Vec<Dot>, x: i64, y: i64, color: u64) {
+    for k in 0..dots.len() {
+        let xx = x + dots[k].x
+        let yy = y + dots[k].y
+        if xx < 0 || yy < 0 || xx >= FB_W.to_i64() || yy >= FB_H.to_i64() { continue }
+        let p = (yy.to_u64() * FB_W + xx.to_u64()) * 4
+        pixels[p] = (color >> 16).to_u8()
+        pixels[p + 1] = ((color >> 8) & 255).to_u8()
+        pixels[p + 2] = (color & 255).to_u8()
+        dirty.push(p)
+    }
+}
+
+priv fn ring_radius(role: u64, l: Life, dense: bool) -> u64 {
+    let size = body_size(role, l)
+    let factor = if dense { 5.0 } else { 10.0 }
+    std.num.clamp((size * factor + 0.5).to_u64(), 2, 14)
+}
+
+priv fn render_frame(s: FastSim, mut c: Canvas, grid: bool) {
+    for i in 0..c.dirty.len() {
+        let p = c.dirty[i]
+        c.pixels[p] = 0
+        c.pixels[p + 1] = 0
+        c.pixels[p + 2] = 0
+    }
+    c.dirty.clear()
+    let scale = FB_H.to_f64() / (2.0 * HALF_Y)
+    for i in 0..s.n {
+        let x = (s.xs[i] * scale + 920.5).to_i64()
+        let y = (s.ys[i] * scale + 560.5).to_i64()
+        let color = c.palette[s.kinds[i]]
+        let radius = ring_radius(s.kinds[i], s.life[i], s.n > 4000)
+        ring(mut c.pixels, mut c.dirty, c.outlines[radius], x, y, color)
+    }
+    if grid {
+        for j in 0..s.nodes.len() {
+            let a = s.nodes[j]
+            let x = (a.x.to_f64() * s.hh * scale + 920.5).to_i64()
+            let y = (a.y.to_f64() * s.hh * scale + 560.5).to_i64()
+            let color: u64 = if a.mass > 4.0 { 0xff7048 } else { 0xffffff }
+            ring(mut c.pixels, mut c.dirty, c.outlines[2], x, y, color)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Native window.
+// ---------------------------------------------------------------------------
+
+@derive(Eq, Show, Copy)
+pub enum Msg { Quit, Pause, Reset, Snap, Step, Stir, Grid, Blend, Count, Evolve, Wave }
+
+@derive(Copy)
+priv struct UiState {
+    img: ui.ImageId
+    paused: bool
+    resetting: bool
+    single: bool
+    stir: bool
+    dense: bool
+    grid: bool
+    pic: bool
+    snapping: bool
+    snap_failed: bool
+    seed: u64
+    meals: u64
+    fights: u64
+    births: u64
+    bonds: u64
+    frames: u64
+    steps: u64
+    rate_per_s: u64
+    cells: u64
+}
+
+priv fn draw_app(s: UiState, mut v: ui.View<Msg>) {
+    v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Quit)
+    v.col("root", ui.Box { h: .Fill, gap: 10.0, pad: ui.Insets.all(16.0) }) { mut v =>
+        v.row("header", ui.Box { gap: 12.0 }) { mut v =>
+            v.text("title", "eco   /   seed ${s.seed}", ui.StyleId.none())
+            v.button("evolve", "New world", Msg.Evolve)
+            v.button("wave", "Flow ${s.seed % 25}", Msg.Wave)
+            v.text("events", "${s.meals} meals   ${s.births} offspring   ${s.fights} fights   ${s.bonds} bonds", ui.StyleId.none())
+        }
+        v.image("water", ui.Size { w: 920.0, h: 560.0 }, s.img)
+        v.row("hud", ui.Box { gap: 14.0 }) { mut v =>
+            v.button("pause", if s.paused { "Resume" } else { "Pause" }, Msg.Pause)
+            v.button("step", "Step", Msg.Step)
+            v.button("stir", "Stir", Msg.Stir)
+            v.button("count", if s.dense { "2,500" } else { "10,000" }, Msg.Count)
+            v.button("grid", if s.grid { "Hide grid" } else { "Show grid" }, Msg.Grid)
+            v.button("blend", if s.pic { "Use FLIP 94%" } else { "Use PIC" }, Msg.Blend)
+            v.button("reset", "Reset", Msg.Reset)
+            v.button("snap", if s.snap_failed { "Retry PNG" } else { "Save PNG" }, Msg.Snap)
+        }
+        v.row("readout", ui.Box { gap: 12.0 }) { mut v =>
+            let mode = if s.pic { "PIC" } else { "94% FLIP / 6% PIC" }
+            let count = if s.dense { "10,000" } else { "2,500" }
+            let stats = "$count particles     ·     $mode     ·     Frame ${s.frames}     ·     ${s.rate_per_s} steps/s     ·     ${s.cells} active nodes"
+            v.text("stats", stats, ui.StyleId.none())
+        }
+    }
+}
+
+priv fn on_app(mut s: UiState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Quit => cmds.quit()
+        .Pause => s.paused = !s.paused
+        .Reset => s.resetting = true
+        .Step => {
+            s.paused = true
+            s.single = true
+        }
+        .Count => {
+            s.dense = !s.dense
+            s.resetting = true
+        }
+        .Evolve => {
+            s.seed = next_seed(s.seed)
+            s.resetting = true
+        }
+        .Wave => {
+            s.seed = s.seed - s.seed % 25 + (s.seed + 1) % 25
+            s.resetting = true
+        }
+        .Grid => s.grid = !s.grid
+        .Blend => s.pic = !s.pic
+        .Stir => s.stir = true
+        .Snap => s.snapping = true
+    }
+    cmds
+}
+
+/// Headless benchmark: init, calibrate, run, report hard numbers.
+priv fn bench(n: u64, steps: u64, seed: u64) -> u8 needs { std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    if n == 0 || n > 100000 || steps == 0 || steps > 1000000000 { return 2 }
+    let .Some(world) = create(n, seed) else { return 2 }
+
+    let timer = std.time.Timer.start()
+    advance(mut world, steps)
+    let elapsed_ns = std.num.max(std.time.Timer.elapsed_ns(timer), 1)
+    let World { sim } = move world
+    let max_r: f64 = 0.0
+    for i in 0..sim.n {
+        let r = std.f64.sqrt(sim.xs[i] * sim.xs[i] + sim.ys[i] * sim.ys[i])
+        if r > max_r { max_r = r }
+    }
+    let cells = sim.nodes.len()
+    let steps_per_s = steps * 1_000_000_000 / elapsed_ns
+    let ns_per_particle_step = elapsed_ns / steps / n
+    let total_ms = elapsed_ns / 1000000
+    let us_per_step = elapsed_ns / steps / 1000
+    let speed_x = (sim.mean_speed * 1000.0).to_u64()
+    let radius_x = (max_r * 10.0).to_u64()
+    let families = Set.new<u64>()
+    let generation: u64 = 0
+    let living: u64 = 0
+    neighbors(mut sim)
+    let close: u64 = 0
+    for i in 0..n {
+        if animal(sim.kinds[i]) && sim.life[i].organ == CORE {
+            let _ = families.insert(sim.life[i].family)
+            generation = std.num.max(generation, sim.life[i].generation)
+        }
+        if sim.kinds[i] != FOOD && sim.kinds[i] != DECAY { living += 1 }
+    }
+    for k in 0..sim.pairs.len() {
+        if sim.pairs[k].q < 0.30 { close += 1 }
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("BENCH particles=${n} steps=${steps} total_ms=${total_ms} us_per_step=${us_per_step} steps_per_s=${steps_per_s} ns_per_particle_step=${ns_per_particle_step} mean_speed_x1000=${speed_x} max_radius_x10=${radius_x} active_nodes=${cells} seed=${seed} living=${living} meals=${sim.meals} births=${sim.births} deaths=${sim.deaths} bonds=${sim.bonds} crowded_pairs=${close} fights=${sim.fights} offspring=${sim.offspring} mutations=${sim.mutations} families=${families.len()} generation=${generation}\n")
+    std.sys.Stdio.write_out(out.to_str() ?? "")?
+    0
+}
+
+/// Open, run a fixed number of frames, screenshot, quit — scripted proof.
+priv fn selfie(frames: u64, dense: bool, seed: u64) -> u8 needs { ui.WindowHost, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+    let rc = run_window(true, frames, dense, seed)
+    if rc != 0 { return rc }
+    let saved = std.sys.Fs.exists("eco_selfie.png") ?? false
+    let b = std.bytes.Bytes.new()
+    b.push_str("selfie saved=${saved}\n")
+    std.sys.Stdio.write_out(b.to_str() ?? "")?
+    if saved { 0 } else { 3 }
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    provide { ui.WindowHost } {
+        let args = std.os.args()
+        let seed: u64 = 0
+        for i in 0..args.len() {
+            if args[i] == "--seed" && i + 1 < args.len() {
+                seed = (std.num.parse_u64(args[i + 1]) ?? 0) % 8388608000
+            }
+        }
+        if args.contains("--bench") {
+            let n = PARTICLES
+            let steps = 600
+            let nn = n
+            let ss = steps
+            for i in 0..args.len() {
+                if args[i] == "--particles" && i + 1 < args.len() { nn = std.num.parse_u64(args[i + 1]) ?? nn }
+                if args[i] == "--steps" && i + 1 < args.len() { ss = std.num.parse_u64(args[i + 1]) ?? ss }
+            }
+            return bench(nn, ss, seed)?
+        }
+        if args.contains("--selfie") {
+            return selfie(150, args.contains("--dense"), seed)?
+        }
+        run_window(false, 0, args.contains("--dense"), seed)
+    }
+}
+
+/// The windowed event loop. `stop_after` > 0 runs exactly that many simulated
+/// frames then quits (selfie mode); otherwise it runs until closed.
+priv fn run_window(stop_after: bool, stop_frames: u64, dense: bool, seed: u64) -> u8 needs { ui.WindowHost, std.sys.Clock } {
+    let sh = ui.Window.open(960.0, 736.0, "eco", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
+    if !sh.is_open() { return 2 }
+    defer sh.close()
+    let sim = seeded(if dense { PARTICLES } else { 2500 }, BALL_R, seed)
+    let c = canvas()
+    render_frame(sim, mut c, false)
+    let img = sh.upload_image(c.pixels.view_of(), FB_W, FB_H)
+    if img.is_none() { return 2 }
+    let app = UiState {
+        img: img
+        paused: false
+        resetting: false
+        single: false
+        stir: false
+        dense: dense
+        grid: false
+        pic: false
+        snapping: false
+        snap_failed: false
+        seed: seed
+        meals: 0
+        fights: 0
+        births: 0
+        bonds: 0
+        frames: 0
+        steps: 0
+        rate_per_s: 0
+        cells: sim.nodes.len()
+    }
+    let text = ui.OutlineText { advance: 8.5 }
+    let w = ui.Scene.open<Msg>(64, 960.0, 736.0)
+    let empty_ev = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
+    let ev = std.buf.filled<ui.engine.HostEvent>(32u64, empty_ev)
+    let timer = std.time.Timer.start()
+    let last_report_ns: u64 = 0
+    let last_steps: u64 = 0
+    let open = true
+    while open {
+        let start = std.time.Timer.elapsed_ns(timer)
+        let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, 32u64)
+        let old_grid = app.grid
+        let still_open = sh.poll_inputs_with(6u64, mut into, mut w, mut app, text, draw_app, on_app)
+        let replaced = app.resetting || old_grid != app.grid || app.single || !app.paused || app.stir
+        if still_open && app.resetting {
+            app.resetting = false
+            sim = seeded(if app.dense { PARTICLES } else { 2500 }, BALL_R, app.seed)
+            app.frames = 0
+            app.steps = 0
+            last_steps = 0
+            last_report_ns = std.time.Timer.elapsed_ns(timer)
+            app.rate_per_s = 0
+        }
+        sim.rules.flow = app.seed % 25
+        sim.flip = if app.pic { 0.0 } else { 0.94 }
+        if app.stir {
+            app.stir = false
+            for i in 0..sim.n {
+                let x = sim.xs[i] - 18.0
+                let y = sim.ys[i]
+                let kick = 0.005 / (1.0 + (x * x + y * y) / 160.0)
+                sim.vxs[i] += kick * y
+                sim.vys[i] -= kick * x
+            }
+            scatter(mut sim)
+        }
+        if still_open && (!app.paused || app.single) {
+            let count = if app.single { 1 } else { SUBSTEPS }
+            app.single = false
+            for _s in 0..count { fast_step(mut sim) }
+            app.frames += 1
+            app.steps += count
+        }
+        if still_open && replaced {
+            render_frame(sim, mut c, app.grid)
+            let next_img = sh.replace_image(app.img, c.pixels.view_of(), FB_W, FB_H)
+            if next_img.is_none() { return 2 }
+            app.img = next_img
+            app.cells = sim.nodes.len()
+            app.meals = sim.meals
+            app.births = sim.offspring
+            app.fights = sim.fights
+            app.bonds = sim.bonds
+            w.invalidate()
+        }
+        let now = std.time.Timer.elapsed_ns(timer)
+        if (!app.paused || app.rate_per_s > 0) && now - last_report_ns > 500000000 {
+            app.rate_per_s = (app.steps - last_steps) * 1_000_000_000 / (now - last_report_ns)
+            last_report_ns = now
+            last_steps = app.steps
+            w.invalidate()
+        }
+        open = still_open
+        if open {
+            let kind = w.step_with(app, mut sh, text, draw_app)
+            if !(kind is ui.engine.FrameKind.Idle) || replaced {
+                let pk = if kind is ui.engine.FrameKind.Idle { ui.engine.FrameKind.Paint } else { kind }
+                let _ = sh.present(mut w, pk, w.wants_frame())
+            }
+            if app.snapping {
+                app.snapping = false
+                app.snap_failed = !sh.screenshot("eco_snapshot.png")
+                w.invalidate()
+            }
+            if stop_after && app.frames >= stop_frames {
+                return if sh.screenshot("eco_selfie.png") { 0 } else { 3 }
+            }
+            let frame_ns: u64 = if app.paused { 50000000 } else { 33333333 }
+            let spent = std.time.Timer.elapsed_ns(timer) - start
+            if spent < frame_ns { std.time.sleep(std.time.nanos(frame_ns - spent)) }
+        }
+    }
+    if stop_after { 3 } else { 0 }
+}
+
+// ---------------------------------------------------------------------------
+// Tests.
+// ---------------------------------------------------------------------------
+
+test "sparse grid keys stay unique across negative coordinates" {
+    assert cell_key(-3, 7) != cell_key(7, -3)
+    assert cell_key(0, 0) != cell_key(1, 0)
+    assert cell_key(0, 0) != cell_key(0, 1)
+}
+
+test "spinning disc stays coherent and finite" {
+    let s = fast_init(800, 22.0)
+    for _ in 0..250 {
+        fast_step(mut s)
+    }
+    let max_r: f64 = 0.0
+    let all_finite = true
+    for i in 0..s.n {
+        if !std.f64.is_finite(s.xs[i]) || !std.f64.is_finite(s.ys[i]) { all_finite = false }
+        let r = std.f64.sqrt(s.xs[i] * s.xs[i] + s.ys[i] * s.ys[i])
+        if r > max_r { max_r = r }
+    }
+    assert all_finite
+    // The pull keeps the body bound: nothing flung past 3x the starting radius.
+    assert max_r < 66.0
+    assert s.mean_speed < s.vmax
+}
+
+test "rings leave the centre black and erase all previous pixels" {
+    let s = fast_init(1, 1.0)
+    s.xs[0] = 0.0
+    s.ys[0] = 0.0
+    let c = canvas()
+    render_frame(s, mut c, false)
+    let p = (560 * FB_W + 920) * 4
+    let edge = p + 4 * ring_radius(s.kinds[0], s.life[0], false)
+    assert c.pixels[p] == 0 && c.pixels[p + 1] == 0 && c.pixels[p + 2] == 0
+    assert c.pixels[edge] == (c.palette[s.kinds[0]] >> 16).to_u8()
+    assert c.pixels[edge + 3] == 255
+    s.xs[0] = 500.0
+    render_frame(s, mut c, false)
+    assert c.pixels[edge] == 0 && c.dirty.len() == 0
+    assert c.pixels[3] == 255
+    for r in 2..15 {
+        for i in 0..c.outlines[r].len() {
+            assert c.outlines[r][i].x != 0 || c.outlines[r][i].y != 0
+        }
+    }
+}
+
+priv fn next_seed(seed: u64) -> u64 {
+    (seed * 1664521 + 1013904223) % 8388608000
+}
+
+test "new world visits every flow before repeating" {
+    let seed: u64 = 0
+    let seen = Set.new<u64>()
+    for _i in 0..25 {
+        assert seen.insert(seed % 25)
+        seed = next_seed(seed)
+    }
+}

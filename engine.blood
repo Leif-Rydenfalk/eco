@@ -1,0 +1,62 @@
+// Reusable headless API. The window and the benchmark share the same step.
+namespace eco
+
+pub struct World { priv sim: FastSim }
+
+@derive(Copy)
+pub struct Particle {
+    pub x: f64
+    pub y: f64
+    pub vx: f64
+    pub vy: f64
+    pub organ: u64
+    pub generation: u64
+    pub family: u64
+    pub health: f64
+    pub gut: f64
+    pub role: u64
+    pub energy: f64
+    pub parent: u64
+    pub strain: u64
+}
+
+pub fn create(count: u64, seed: u64) -> Option<World> {
+    if count == 0 || count > 100000 { return .None }
+    .Some(World { sim: seeded(count, BALL_R, seed % 8388608000) })
+}
+
+pub fn advance(mut w: World, steps: u64) {
+    for _i in 0..steps { fast_step(mut w.sim) }
+}
+
+pub fn particle(w: World, i: u64) -> Option<Particle> {
+    if i >= w.sim.n { return .None }
+    let l = w.sim.life[i]
+    .Some(Particle {
+        x: w.sim.xs[i], y: w.sim.ys[i], vx: w.sim.vxs[i], vy: w.sim.vys[i]
+        organ: l.organ, generation: l.generation, family: l.family, health: l.health, gut: l.gut
+        role: w.sim.kinds[i], energy: l.energy, parent: l.parent, strain: l.strain
+    })
+}
+
+pub fn impulse(mut w: World, i: u64, dx: f64, dy: f64) -> bool {
+    if i >= w.sim.n || !std.f64.is_finite(dx) || !std.f64.is_finite(dy) { return false }
+    let cap = w.sim.vmax
+    w.sim.vxs[i] = std.num.clamp(w.sim.vxs[i] + dx, -cap, cap)
+    w.sim.vys[i] = std.num.clamp(w.sim.vys[i] + dy, -cap, cap)
+    scatter(mut w.sim)
+    true
+}
+
+test "public world replays identical seeds and bounds particles" {
+    let .Some(a) = create(48, 377) else { assert false
+        return }
+    let .Some(b) = create(48, 377) else { assert false
+        return }
+    advance(mut a, 4)
+    advance(mut b, 4)
+    assert a.sim.xs[12] == b.sim.xs[12]
+    assert particle(a, 48).is_none()
+    assert !impulse(mut a, 48, 0.0, 0.0)
+    assert impulse(mut a, 1, 0.01, 0.0)
+}

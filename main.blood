@@ -1,0 +1,53 @@
+// eco basin: a CPU-rendered 2D water simulation in pure Blood.
+// Runs a dam break for 900 steps, writes one BMP frame every 60 steps into
+// ./frames and prints an ASCII preview plus settle statistics.
+// Run it natively with: blood run eco.basin.main.
+
+namespace eco.basin
+
+priv const WORLD_W: f64 = 160.0
+priv const WORLD_H: f64 = 90.0
+priv const FRAME_W: u64 = 480
+priv const FRAME_H: u64 = 270
+priv const SCALE: f64 = 3.0
+priv const RADIUS_WORLD: f64 = 1.7
+priv const TOTAL_STEPS: u64 = 900
+priv const EVERY: u64 = 60
+
+priv fn frame_path(n: u64) -> str {
+    let hundreds = n / 100
+    let tens = (n / 10) % 10
+    let ones = n % 10
+    "frames/frame_${hundreds}${tens}${ones}.bmp"
+}
+
+priv fn report(s: Sim) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str("particles=${s.ps.len()} rest_density=${(s.rho0 * 100.0).to_u64()}e-2 ")
+    b.push_str("mean_speed=${(mean_speed(s) * 1000.0).to_u64()}e-3 com_y=${(com_y(s) * 10.0).to_u64()}e-1\n")
+    b.to_str() ?? ""
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("frames")?
+    let s = make_dam(WORLD_W, WORLD_H, 0.9)
+    calibrate(mut s)
+    let last_preview: str = ""
+    for t in 0..TOTAL_STEPS {
+        step(mut s)
+        if t % EVERY == 0 || t == TOTAL_STEPS - 1 {
+            let f = render_water(s, FRAME_W, FRAME_H, SCALE, RADIUS_WORLD)
+            std.sys.Fs.write(frame_path(t), bmp_encode(f))?
+            let st = std.bytes.Bytes.new()
+            st.push_str("t=${t} speed=${(mean_speed(s) * 1000.0).to_u64()}e-3 com=${(com_y(s) * 10.0).to_u64()}e-1\n")
+            std.sys.Stdio.write_out(st.to_str() ?? "")?
+            if t % (EVERY * 3) == 0 || t == TOTAL_STEPS - 1 {
+                last_preview = ascii_preview(f, 76, 22)
+            }
+        }
+    }
+    std.sys.Stdio.write_out(report(s))?
+    std.sys.Stdio.write_out(last_preview)?
+    std.sys.Stdio.write_out("wrote BMP frames to ./frames\n")?
+    0
+}
