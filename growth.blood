@@ -427,7 +427,8 @@ priv fn explore(mut s: FastSim, mut a: Colony) {
     }
     if s.n + 3 > PARTICLES { pack(mut s, mut a, false) }
     if s.n + 3 > PARTICLES { return }
-    let seed = cell_key(floor_cell(a.cx), floor_cell(a.cy)).wrapping_mul(MIX)
+    let key = cell_key(floor_cell(a.cx), floor_cell(a.cy)).wrapping_mul(MIX)
+    let seed = (key ^ (key >> 32) ^ s.seed).wrapping_mul(MIX)
     for k in 0..3 {
         let i = s.n
         let theta = 2.0943951 * k.to_f64() + (seed % 32).to_f64()
@@ -455,6 +456,10 @@ test "colony starts with three cells and expands beyond its original slots" {
     explore(mut s, mut a)
     explore(mut s, mut a)
     assert s.n == 9
+    let strain = s.life[6].strain
+    a.cx = 600.0
+    explore(mut s, mut a)
+    assert s.n == 12 && s.life[9].strain != strain
 }
 
 test "colony combines momentum and translates archived daughters together" {
