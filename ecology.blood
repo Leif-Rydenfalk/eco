@@ -11,6 +11,7 @@ priv const SCAVENGER: u64 = 5
 
 @derive(Copy)
 priv struct Life {
+    aim: u64, lit: bool, sensed: bool
     shell: f64
     organ: u64
     has_jaw: bool
@@ -35,7 +36,7 @@ priv struct Life {
 
 priv fn newborn(i: u64, strain: u64) -> Life {
     Life {
-        shell: 0.0, has_jaw: false, has_fin: false, organ: 0, parts: 0, family: i, generation: 0, cooldown: 0
+        aim:i, lit:true, sensed:false, shell: 0.0, has_jaw: false, has_fin: false, organ: 0, parts: 0, family: i, generation: 0, cooldown: 0
         health: 1.0, shield: 0.0, gut: 0.0, digested: 0.0
         energy: 0.48, age: 0, parent: i, rest: 0.0, target: i, distance: 1.0, vacant: i, strain: strain }
 }

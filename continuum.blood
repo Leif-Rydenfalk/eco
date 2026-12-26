@@ -160,10 +160,33 @@ priv fn thermal(mut w: Atlas, i: u64) {
     }
 }
 
+priv fn atlas_time(mut w: Atlas, zoom: f64) -> f64 {
+    let dt = clock_rate(w.domains[w.here].meters, std.num.min(10.0, zoom)) / 30.0
+    w.elapsed += dt
+    dt
+}
+
+// Each offscreen region runs at most once per 24 focused ticks. Accumulate
+// time at its own physical scale so slow ancestors do not run too quickly.
+priv fn background_region(mut w: Atlas, i: u64, dt: f64) {
+    let d = w.regions[i].domain
+    let rate = clock_rate(w.domains[d].meters, 10.0)
+    w.regions[i].credit += 30.0 * dt / rate
+    if (i + w.tick) % 24 == 0 && w.regions[i].credit >= 1.0 {
+        w.regions[i].credit = 0.0
+        thermal(mut w, i)
+    }
+}
+
 priv fn advance_atlas(mut w: Atlas, mut s: FastSim, mut a: Colony) {
     if a.layers.len() > 0 {
         w.tick += 1
+        let dt = atlas_time(mut w, a.zoom)
         grow(mut s, mut a)
+        drift_layers(s, mut a)
+        // All atlas regions are outside the inspection lens, including
+        // those marked active in the saved outer camera.
+        for i in 0..w.regions.len() { background_region(mut w, i, dt) }
         return
     }
     gather_world(mut w, s)
@@ -187,8 +210,7 @@ priv fn gather_world(mut w: Atlas, s: FastSim) {
 
 priv fn apply_world(mut w: Atlas, mut s: FastSim, mut a: Colony) {
     let here = w.here
-    let dt = clock_rate(w.domains[here].meters, std.num.min(10.0, a.zoom)) / 30.0
-    w.elapsed += dt
+    let dt = atlas_time(mut w, a.zoom)
     let offset: u64 = 0
     if w.home < w.domains.len() && here != w.home && w.domains[here].layer > 6 && w.tick % 8 == 0 {
         let x = a.cx
@@ -213,13 +235,7 @@ priv fn apply_world(mut w: Atlas, mut s: FastSim, mut a: Colony) {
     for i in 0..w.regions.len() {
         let f = w.regions[i].frame
         if !w.regions[i].active {
-            let d = w.regions[i].domain
-            let rate = clock_rate(w.domains[d].meters, 10.0)
-            w.regions[i].credit += 30.0 * dt / rate
-            if (i + w.tick) % 24 == 0 && w.regions[i].credit >= 1.0 {
-                w.regions[i].credit = 0.0
-                thermal(mut w, i)
-            }
+            background_region(mut w, i, dt)
             continue
         }
         apply_grains(w.fluid, mut w.regions[i].sim, f, offset)
@@ -375,6 +391,32 @@ priv fn seed_tissue(mut s: FastSim, k: u64) {
         s.life[i].shell = 0.22 + 0.0011 * s.life[i].strain.to_f64()
     }
     scatter(mut s)
+}
+
+test "inspection advances atlas time and both visible and distant outer regions" {
+    let w = atlas(7)
+    let s = seeded(32, BALL_R, 7)
+    let a = colony()
+    founders(mut s, mut a)
+    w.home = 0
+    w.domains[0].layer = 6
+    w.domains[0].meters = 0.000018
+    w.pass = 1
+    visit(mut w, 4, 1, 0)
+    visit(mut w, 4, 2, 0)
+    w.regions[0].active = true
+    a.groups[0].mass = 2.0
+    a.population = 4.0
+    enter(mut s, mut a, 0)
+    for _i in 0..24 { advance_atlas(mut w, mut s, mut a) }
+    assert w.tick == 24 && s.tick == 24
+    assert w.elapsed > 0.0
+    assert w.regions[0].sim.tick == 1
+    assert w.regions[1].sim.tick == 1
+    leave(mut s, mut a)
+    assert a.saved == 0 && s.n == 3
+    assert s.life[1].age == 3
+    assert a.groups[1].due == 87 + 21
 }
 
 test "frame controller sheds detail under sustained pressure and recovers with headroom" {

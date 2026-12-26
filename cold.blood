@@ -21,24 +21,25 @@ priv fn prepare(mut d: Device) -> bool needs { coldblood.Gpu } {
     if q == 0 { return false }
     let physics = coldblood.Gpu.program(q, cold_physics.source())
     let rings = coldblood.Gpu.program(q, cold_rings.source())
-    if physics == 0 || rings == 0 { return false }
+    let rays = coldblood.Gpu.program(q, coldblood.ray_source())
+    if rays == 0 || physics == 0 || rings == 0 { return false }
     let pixels = FB_W * FB_H
-    let sizes: Vec<u64> = [16*BATCH, 8*BATCH, 4*512*512, 4*BATCH, 16*BATCH, 16*BATCH, pixels*4, pixels*4]
+    let sizes: Vec<u64> = [16*BATCH, 8*BATCH, 4*512*512, 4*BATCH, 48*BATCH, 16*BATCH, pixels*4, pixels*4]
     for bytes in sizes {
         let id = coldblood.Gpu.buffer(q, bytes)
         if id == 0 { return false }
         d.buffers.push(id)
     }
-    let names = ["clear_grid", "index_grid", "density_grid", "solve_grid", "cold_rings_draw", "cold_rings_resolve"]
-    let bindings: Vec<Vec<u64>> = [[2], [0,2,3], [0,1,2,3,4], [0,1,2,3,4], [5,6], [5,6,7]]
+    let names = ["clear_grid", "index_grid", "density_grid", "solve_grid", "cold_rings_draw", "cold_rings_resolve", "cb_trace"]
+    let bindings: Vec<Vec<u64>> = [[2], [0,2,3], [0,1,2,3,4], [0,1,2,3,4], [5,6], [5,6,7], [0,4,1]]
     for i in 0..names.len() {
-        let k = coldblood.Gpu.kernel(q, if i < 4 { physics } else { rings }, names[i])
+        let k = coldblood.Gpu.kernel(q, if i < 4 { physics } else if i == 6 { rays } else { rings }, names[i])
         if k == 0 { return false }
         d.kernels.push(k)
         for j in 0..bindings[i].len() {
             if coldblood.Gpu.bind(q, k, j.to_u32(), d.buffers[bindings[i][j]]) != 0 { return false }
         }
-        if i >= 4 {
+        if i == 4 || i == 5 {
             if coldblood.Gpu.uint(q, k, 3, FB_W.to_u32()) != 0 || coldblood.Gpu.uint(q, k, 4, FB_H.to_u32()) != 0 { return false }
         }
     }
@@ -120,6 +121,7 @@ priv fn cold_step(mut d: Device, mut space: Atlas, mut s: FastSim, mut a: Colony
         advance_atlas(mut space,mut s,mut a)
         return true
     }
+    if !cold_sense(mut d,mut space) { return false }
     gather_world(mut space,s)
     if !cold_solve(mut d,mut space.fluid) { return false }
     apply_world(mut space,mut s,mut a)

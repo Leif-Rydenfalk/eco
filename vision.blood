@@ -1,0 +1,191 @@
+// foreman/win-8582 · A fish samples a line to the closest edible body
+// part. Fronds sample the sky. All sixteen parts of the observer are masked.
+namespace eco
+
+@derive(Copy)
+priv struct Probe {
+    x: f64, y: f64, dx: f64, dy: f64, aim: u64
+}
+
+priv fn probe(s: FastSim, i: u64) -> Probe {
+    if s.kinds[i] == PLANT {
+        let tip = std.num.min(s.n-1,i+15)
+        return Probe { x:s.xs[tip], y:s.ys[tip], dx:6.0*std.f64.sin(s.tick.to_f64()*0.001), dy:-32.0, aim:i }
+    }
+    let aim = i
+    let best = 400.0
+    let hunter = s.kinds[i] == HUNTER
+    let j: u64 = 0
+    while j < s.n {
+        let food = if hunter { s.kinds[j] != HUNTER && s.kinds[j] != PLANT } else { s.kinds[j] == PLANT }
+        if food && s.life[j].energy > 0.0 {
+            for k in j..std.num.min(j+16,s.n) {
+                let x = s.xs[k]-s.xs[i]
+                let y = s.ys[k]-s.ys[i]
+                let gap = x*x+y*y
+                if gap < best {
+                    best = gap
+                    aim = k
+                }
+            }
+        }
+        j += 16
+    }
+    Probe { x:s.xs[i], y:s.ys[i], dx:s.xs[aim]-s.xs[i], dy:s.ys[aim]-s.ys[i], aim:aim }
+}
+
+priv fn visible(s: FastSim, i: u64, r: Probe) -> bool {
+    let best = 1.0
+    let seen = true
+    for j in 0..s.n {
+        if j/16 == i/16 { continue }
+        let t = coldblood.circle_hit(s.xs[j]-r.x,s.ys[j]-r.y,s.life[j].shell,r.dx,r.dy,0.00001,best)
+        if t < best {
+            best = t
+            seen = j/16 == r.aim/16
+        }
+    }
+    seen
+}
+
+priv fn reef_sense(mut s: FastSim) {
+    let i: u64 = 0
+    while i < s.n {
+        let r = probe(s,i)
+        s.life[i].aim = r.aim
+        s.life[i].lit = visible(s,i,r)
+        i += 16
+    }
+}
+
+// Use the SPH scratch buffers before the fluid pass. Each ray selects
+// its own region from the packed scene. Only commit after successful readback.
+priv fn cold_sense(mut d: Device, mut w: Atlas) -> bool needs { coldblood.Gpu } {
+    d.coords.clear()
+    d.attr.clear()
+    for j in 0..w.regions.len() {
+        if !w.regions[j].active || w.regions[j].frame.b != 6 { continue }
+        pack_probes(mut d,mut w.regions[j].sim)
+    }
+    let n = d.attr.len()/12
+    if n == 0 { return true }
+    let count = d.coords.len()/12
+    if n*12 > BATCH*4 || count > BATCH || n*8 > BATCH*2 { return false }
+    let q = d.q
+    let k = d.kernels[6]
+    if coldblood.Gpu.write_f32(q,d.buffers[0],0,d.attr) != 0 || coldblood.Gpu.write_f32(q,d.buffers[4],0,d.coords) != 0 { return false }
+    if coldblood.Gpu.uint(q,k,3,n.to_u32()) != 0 || coldblood.Gpu.uint(q,k,4,count.to_u32()) != 0 { return false }
+    d.commands.clear()
+    coldblood.linear(mut d.commands,k,n)
+    if coldblood.Gpu.submit(q,d.commands,1) != 0 { return false }
+    while d.results.len() < n*8 { d.results.push(0.0) }
+    let data = d.results.items.slice_mut(0,n*8)
+    if coldblood.Gpu.read_f32(q,d.buffers[1],0,mut data) != 0 { return false }
+    let cursor: u64 = 0
+    let base: u64 = 0
+    for j in 0..w.regions.len() {
+        if !w.regions[j].active || w.regions[j].frame.b != 6 { continue }
+        let i: u64 = 0
+        while i < w.regions[j].sim.n {
+            let hit = d.results[cursor*8+7].to_u64()
+            let aim = w.regions[j].sim.life[i].aim
+            w.regions[j].sim.life[i].lit = hit == 0 || (hit-1-base)/16 == aim/16
+            w.regions[j].sim.life[i].sensed = true
+            cursor += 1
+            i += 16
+        }
+        base += w.regions[j].sim.n
+    }
+    true
+}
+
+priv fn pack_probes(mut d: Device, mut s: FastSim) {
+    let base = d.coords.len()/12
+    for i in 0..s.n {
+        d.coords.push(s.xs[i].to_f32())
+        d.coords.push(s.ys[i].to_f32())
+        d.coords.push(0.0)
+        d.coords.push(s.life[i].shell.to_f32())
+        for _k in 0..8 { d.coords.push(0.0) }
+        if i%16 != 0 { continue }
+        let r = probe(s,i)
+        s.life[i].aim = r.aim
+        d.attr.push(r.x.to_f32())
+        d.attr.push(r.y.to_f32())
+        d.attr.push(0.0)
+        d.attr.push(0.00001)
+        d.attr.push(r.dx.to_f32())
+        d.attr.push(r.dy.to_f32())
+        d.attr.push(0.0)
+        d.attr.push(1.0)
+        d.attr.push(base.to_f32())
+        d.attr.push((base+s.n).to_f32())
+        d.attr.push((base+i).to_f32())
+        d.attr.push((base+i+16).to_f32())
+    }
+}
+
+test "reef sight masks the observers fins and stops at another body" {
+    let s = seeded(64,10.0,0)
+    pattern(mut s,6)
+    for i in 0..64 {
+        s.xs[i] = 3.0
+        s.ys[i] = 10.0
+    }
+    s.xs[0] = 0.0
+    s.ys[0] = 0.0
+    s.ys[1] = 0.0
+    s.xs[16] = 6.0
+    s.ys[16] = 0.0
+    let r = probe(s,0)
+    assert r.aim == 16 && visible(s,0,r)
+    s.ys[32] = 0.0
+    assert !visible(s,0,r)
+    s.xs[63] = 3.0
+    let sun = probe(s,48)
+    assert !visible(s,48,sun)
+}
+
+test "reef meals move through the gut before powering swimming" {
+    let s = seeded(64,10.0,0)
+    pattern(mut s,6)
+    s.xs[16] = s.xs[0]+0.1
+    s.ys[16] = s.ys[0]
+    let reserve = s.life[0].energy
+    let prey = s.life[16].energy
+    s.life[0].aim = 16
+    swim(mut s,0,0.0,true)
+    assert s.life[0].energy < reserve && s.life[0].gut > 0.14
+    assert std.f64.abs(s.life[16].energy+s.life[0].gut-prey) < 0.00001
+    swim(mut s,0,0.0,true)
+    assert s.life[0].digested > 0.0 && s.life[0].gut < 0.15 && s.meals == 1
+}
+
+test "reef GPU masks and region offsets match CPU visibility when available" {
+    provide { coldblood.Gpu } {
+        let q = coldblood.Gpu.open(0)
+        if q != 0 {
+            let d = device(q)
+            assert prepare(mut d)
+            let w = atlas(42)
+            for i in 0..3 {
+                let p = place(6,i.to_i64(),0,17)
+                p.active = i != 1
+                w.regions.push(move p)
+            }
+            assert cold_sense(mut d,mut w)
+            for i in 0..3 {
+                let j: u64 = 0
+                while j < w.regions[i].sim.n {
+                    assert w.regions[i].sim.life[j].sensed == (i != 1)
+                    if i != 1 {
+                        let r = probe(w.regions[i].sim,j)
+                        assert w.regions[i].sim.life[j].lit == visible(w.regions[i].sim,j,r)
+                    }
+                    j += 16
+                }
+            }
+            close_queue(q)
+        }
+    }
+}

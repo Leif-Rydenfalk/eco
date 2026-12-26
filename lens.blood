@@ -10,6 +10,7 @@ priv struct Layer {
     cx: f64
     cy: f64
     zoom: f64
+    // Outer clock. On return, postpone division only by the ticks skipped.
     tick: u64
     epoch: u64
     decades: u64
@@ -119,6 +120,28 @@ priv fn enter(mut s: FastSim, mut a: Colony, index: u64) {
     scatter(mut s)
 }
 
+// Keep the enclosing body and its siblings in their own moving frame.
+// Spread outer layers across eight ticks. Only the focused layer changes
+// topology, so saved parent indices and archive ranges remain valid.
+priv fn drift_layers(s: FastSim, mut a: Colony) {
+    for k in 0..a.layers.len() {
+        if (s.tick + k) % 8 != 0 { continue }
+        let t = a.layers[k].tick.to_f64() * 0.002
+        a.layers[k].tick += 1
+        for i in 0..a.layers[k].members.len() {
+            let m = a.layers[k].members[i]
+            let (u, v) = current(s.rules.flow, m.x / s.radius, m.y / s.radius, t)
+            m.u += s.rules.drag * (s.rules.tide * u - m.u)
+            m.v += s.rules.drag * (s.rules.tide * v - m.v)
+            m.x += m.u
+            m.y += m.v
+            m.life.age += 1
+            if m.life.cooldown > 0 { m.life.cooldown -= 1 }
+            a.layers[k].members[i] = m
+        }
+    }
+}
+
 priv fn leave(mut s: FastSim, mut a: Colony) {
     let layer = try { a.layers.pop()? } catch { std.NotFound {} => return }
     if a.archive.len() + s.n > 80000 {
@@ -192,6 +215,32 @@ priv fn focus(mut s: FastSim, mut a: Colony, x: f64, y: f64, pointer: bool) {
         }
     }
     if pick < s.n { enter(mut s, mut a, pick) }
+}
+
+test "nested dives advect the enclosing group and siblings without changing their identities" {
+    let a = colony()
+    let s = seeded(1000, BALL_R, 0)
+    magnitude(mut s, mut a, 15)
+    s.vxs[0] = 0.02
+    s.vxs[1] = -0.02
+    s.life[1].cooldown = 1
+    a.groups[1].identity = 71
+    let outer = s.xs[0]
+    let sibling = s.xs[1]
+    enter(mut s, mut a, 0)
+    s.vxs[1] = 0.02
+    let inner = s.xs[1]
+    enter(mut s, mut a, 0)
+    for _i in 0..16 {
+        s.tick += 1
+        drift_layers(s, mut a)
+    }
+    leave(mut s, mut a)
+    assert s.xs[1] > inner && s.life[1].age == 2
+    leave(mut s, mut a)
+    assert s.xs[0] > outer && s.xs[1] < sibling
+    assert s.life[1].age == 117 && s.life[1].cooldown == 0
+    assert a.groups[1].identity == 71 && a.saved == 0
 }
 
 test "microscope reaches single units from a googol and returns" {

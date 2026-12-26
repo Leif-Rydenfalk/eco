@@ -26,8 +26,8 @@ Lock {
       name: "coldblood"
       url: "https://github.com/Leif-Rydenfalk/coldblood.git"
       version: "0.1.0"
-      commit: "59bce19335320d301fbf70dddce2acd8ce31e577"
-      hash: "blake3:930b388186b7a27cbd9bbb7960ddea0d876ab9940c9d9b0dab75e9b69afe5591"
+      commit: "23f0fade0b00ba5dd6aa619fa10c161aa50cc999"
+      hash: "blake3:51259c64a0554340f53c9e5374cb2001ca85c8c17959f6eea77d15f4ee094f7f"
       allow_ffi: true
     }
     LockedDep {

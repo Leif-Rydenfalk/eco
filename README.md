@@ -31,11 +31,20 @@ The GPU path was tested on Apple M1. Add `--cold` to select an OpenCL GPU.
 ```
 
 [Cold Blood](https://github.com/Leif-Rydenfalk/coldblood) runs the shared
-[SPH and contact solve](https://github.com/Leif-Rydenfalk/cold-physics)
+[SPH and contact solve](https://github.com/Leif-Rydenfalk/cold-physics), [ray queries](https://github.com/Leif-Rydenfalk/coldblood/blob/main/rays.blood)
 and [ring rasterization](https://github.com/Leif-Rydenfalk/cold-rings).
 The host handles world streaming, organism behavior, integration, the dense
 dish solver and isolated group inspection. Particle responses and the RGBA
 image return to the CPU each frame. The first window image uses the CPU.
+
+Each reef fish checks the closest edible body part along one segment.
+Another body can hide it. A frond samples the moving sun from its tip and
+stores energy more slowly in shade. Each query skips the observer’s own
+rings and stays within its reef. The rays are invisible. Meals enter the
+gut and supply energy over time, with digestion rates varying by strain.
+Prolonged starvation reduces swimming speed. The CPU uses analytic circles
+and the GPU uses coplanar rays through spheres. Grazing hits can differ at
+floating-point precision. The GPU packs up to 131,072 reef parts per pass.
 
 The GPU path exits on initialization, solve or rasterization failure (codes
 4, 5 and 6). It reserves 131072 particles and ring commands per batch. The CPU
@@ -69,14 +78,15 @@ Scroll in over a ring to inspect its interior, or use **Dive** on the
 nearest structure. **Back** restores the enclosing camera. The two
 numbered level buttons also travel inward and outward. A region inherits
 a seed, role and strain from its enclosing particle. Descendants feed
-pressure and motion back into that particle. The parent stays in its own
+pressure and motion back through linked ancestors, scaled by length. The parent stays in its own
 coordinate system. For example, a fish is part of a habitat carried by
 a planet, so the planet's orbit is outside the fish view.
 
 In the founding colony **Dive** first inspects a merged or weighted group
-if available. This separate inspection stack suspends its outer siblings.
+if available. Outer siblings drift and age once every eight focused
+ticks. Distant regions continue on their own slower clocks.
 The parent receives updated population, energy and gut on return. Unexplored
-groups generate up to 100 children per level. Up to 80,000 suspended members
+groups generate up to 100 children per level. Up to 80,000 enclosing members
 can be retained. A fresh googol takes 49 dives along a pristine path.
 
 Signed region coordinates allow exploration in any direction. The focus

@@ -262,9 +262,11 @@ priv fn swim(mut s: FastSim, i: u64, t: f64, fish: bool) {
     }
     let hunter = s.kinds[i] == HUNTER
     let j: u64 = 0
-    let aim = i
-    let closest = 400.0
-    let target = i
+    let aim = if s.life[i].lit { s.life[i].aim } else { i }
+    let target = aim - aim%16
+    let rx = s.xs[aim]-s.xs[i]
+    let ry = s.ys[aim]-s.ys[i]
+    let closest = rx*rx+ry*ry
     while j < s.n {
         if i != j {
             let x = s.xs[j] - s.xs[i]
@@ -272,19 +274,6 @@ priv fn swim(mut s: FastSim, i: u64, t: f64, fish: bool) {
             let d = x * x + y * y
             let threat = s.kinds[j] == HUNTER
             let prey = if hunter { !threat && s.kinds[j] != PLANT } else { s.kinds[j] == PLANT }
-            if prey {
-                let end = std.num.min(j + 16, s.n)
-                for k in j..end {
-                    let dx = s.xs[k] - s.xs[i]
-                    let dy = s.ys[k] - s.ys[i]
-                    let gap = dx * dx + dy * dy
-                    if gap < closest {
-                        closest = gap
-                        target = j
-                        aim = k
-                    }
-                }
-            }
             if d < 72.0 {
                 let separation = if prey { 0.0004 } else { 0.014 / (1.0 + d) }
                 let weight = if threat && !hunter { -0.003 } else { 0.00023 }
@@ -299,14 +288,20 @@ priv fn swim(mut s: FastSim, i: u64, t: f64, fish: bool) {
         j += 16
     }
     if s.life[i].cooldown > 0 { s.life[i].cooldown -= 1 }
-    s.life[i].energy = std.num.max(0.0, s.life[i].energy - 0.00045)
+    let fuel = std.num.min(s.life[i].gut,0.0014+0.000004*s.life[i].strain.to_f64())
+    s.life[i].gut -= fuel
+    s.life[i].digested += fuel
+    s.life[i].energy = std.num.max(0.0,s.life[i].energy + 0.85*fuel - 0.00045)
+    s.life[i].age += 1
+    let repair = if s.life[i].energy > 0.0 { 0.0006 } else { -0.001 }
+    s.life[i].health = std.num.clamp(s.life[i].health+repair,0.0,1.0)
     if target != i && s.life[i].energy < 0.60 {
         let force = if hunter { 0.00085 } else { 0.00029 }
         s.ax[i] += force * (s.xs[aim] - s.xs[i])
         s.ay[i] += force * (s.ys[aim] - s.ys[i])
         if closest < 0.88 && s.life[i].cooldown == 0 {
             let meal = std.num.min(0.15, s.life[target].energy)
-            s.life[i].energy += meal
+            s.life[i].gut += meal
             s.life[target].energy -= meal
             s.life[i].cooldown = 75
             if meal > 0.0 { s.meals += 1 }
@@ -314,7 +309,7 @@ priv fn swim(mut s: FastSim, i: u64, t: f64, fish: bool) {
     }
     let speed = std.f64.sqrt(s.vxs[i] * s.vxs[i] + s.vys[i] * s.vys[i] + 0.0000001)
     let cruise = (if hunter { 0.052 } else { 0.034 }) * (0.8 + 0.0016 * s.life[i].strain.to_f64())
-    let drive = 0.10 * (cruise / speed - 1.0)
+    let drive = 0.10 * (cruise * (0.32+0.68*s.life[i].health) / speed - 1.0)
     s.ax[i] += drive * s.vxs[i] + 0.00044 * std.f64.cos(wave * 0.19)
     s.ay[i] += drive * s.vys[i] + 0.00044 * std.f64.sin(wave * 0.17)
 }
@@ -365,6 +360,14 @@ priv fn exchange(mut s: FastSim, i: u64, trade: bool) {
 }
 
 priv fn scale_step(mut s: FastSim, b: u64) {
+    if (b == 5 || b == 6) && s.n > 0 {
+        if !s.life[0].sensed { reef_sense(mut s) }
+        let h: u64 = 0
+        while h < s.n {
+            s.life[h].sensed = false
+            h += 16
+        }
+    }
     let t = s.tick.to_f64() * 0.009
     if b == 0 || b == 1 || b == 7 || b == 8 {
         neighbors(mut s)
@@ -416,7 +419,8 @@ priv fn scale_step(mut s: FastSim, b: u64) {
     }
     for i in 0..s.n {
         if b == 6 && i % 64 == 48 {
-            s.life[i].energy = std.num.min(1.0, s.life[i].energy + 0.001)
+            let light = if s.life[i].lit { 0.001 } else { 0.00008 }
+            s.life[i].energy = std.num.min(1.0, s.life[i].energy + light)
             continue
         }
         if (b == 7 || b == 8) && i < 5 { continue }
