@@ -79,6 +79,16 @@ priv fn forces(mut s: FastSim) {
             contact = std.num.max(contact, 0.58 - p.q)
         }
         let cohesion = if s.kinds[i] == s.kinds[j] { s.rules.cohesion * w } else { 0.0 }
+        if s.open_space && adhesive(s, i, j) {
+            let reach = skin(s.kinds[i], s.life[i]) + skin(s.kinds[j], s.life[j])
+            contact = 0.0
+            let closing = dx * (s.vxs[j] - s.vxs[i]) + dy * (s.vys[j] - s.vys[i])
+            if closing <= 0.0 && p.q < reach + 0.20 {
+                cohesion += 0.004 * (reach + 0.20 - p.q) / 0.20
+            } else if p.q > reach + 0.20 {
+                cohesion *= 0.4
+            }
+        }
         let push = (cohesion - 0.004 * compression * w * w - (if s.open_space && !linked { 0.15 } else { 0.080 }) * contact) / p.q
         let damp = s.rules.viscosity * w * w
         let fx = dx * push + (s.vxs[j] - s.vxs[i]) * damp

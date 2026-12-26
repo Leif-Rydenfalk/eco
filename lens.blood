@@ -1,0 +1,226 @@
+// foreman/win-8582 · Each focus has a local origin. Never multiply a
+// world position by 10^100 or integrate distant siblings at leaf scale.
+namespace eco
+
+priv struct Layer {
+    members: Vec<Member>
+    index: u64
+    level: u64
+    cx: f64
+    cy: f64
+    zoom: f64
+    tick: u64
+    epoch: u64
+    decades: u64
+    factor: f64
+}
+
+priv fn clear_history(mut a: Colony) {
+    a.archive.clear()
+    a.epoch += 1
+}
+
+priv fn magnitude(mut s: FastSim, mut a: Colony, exponent: u64) {
+    founders(mut s, mut a)
+    if exponent == 0 { return }
+    // A thousand independently simulated groups, each representing
+    // 10^(exponent - 3) units. Keep the sum separate from the allocation.
+    let weight: f64 = 1.0
+    for _i in 3..exponent { weight *= 10.0 }
+    s.n = 1000
+    a.population = weight * 1000.0
+    a.zoom = 28.0
+    for i in 0..s.n {
+        let t = i.to_f64() * GOLDEN + s.seed.to_f64()
+        let r = 0.53 * std.f64.sqrt(i.to_f64())
+        let x = r * std.f64.cos(t)
+        let y = r * std.f64.sin(t)
+        // Smooth shear and local eddies break up uniform seed spacing.
+        s.xs[i] = 1.24 * x + 1.8 * std.f64.sin(0.35 * y) + 0.27 * std.f64.cos(1.7 * x + y)
+        s.ys[i] = 0.92 * y + 1.1 * std.f64.sin(0.42 * x) + 0.31 * std.f64.sin(x - 1.2 * y)
+        s.vxs[i] = -0.0007 * s.ys[i]
+        s.vys[i] = 0.0007 * s.xs[i]
+        s.life[i] = newborn(i, (s.seed + 67 * i) % 256)
+        s.life[i].age = 115
+        s.kinds[i] = if i % 7 == 1 { HUNTER } else if i % 3 == 1 { GRAZER } else { PLANT }
+        a.groups[i] = unit(150 + (i * 43) % 217)
+        a.groups[i].mass = weight
+        a.groups[i].places = exponent - 3
+    }
+    scatter(mut s)
+}
+
+priv fn enter(mut s: FastSim, mut a: Colony, index: u64) {
+    let m = member(s, a, index)
+    if m.group.mass < 2.0 || a.saved + s.n > 80000 { return }
+    a.saved += s.n
+    let saved: Vec<Member> = []
+    for i in 0..s.n { saved.push(member(s, a, i)) }
+    let known = m.group.count > 0
+    let factor = if known && !m.group.wide { 4.0 } else { 1.0 }
+    a.layers.push(Layer { members: move saved, index: index, level: a.level
+        cx: a.cx, cy: a.cy, zoom: a.zoom, tick: s.tick, epoch: a.epoch
+        decades: a.decades, factor: factor })
+    a.level = 0
+    a.cx = 0.0
+    a.cy = 0.0
+    a.auto_fit = false
+    a.zoom = if factor > 1.0 { 115.0 } else { 65.0 }
+    a.population = m.group.mass
+    if known {
+        s.n = m.group.count
+        for i in 0..s.n {
+            let item = a.archive[m.group.start + i]
+            item.x *= factor
+            item.y *= factor
+            item.group.due = std.num.max(item.group.due, s.tick + 120 + i % 90)
+            install(mut s, mut a, i, item)
+        }
+    } else {
+        let mass = m.group.mass
+        if m.group.places > 0 {
+            mass = 1.0
+            for _i in 0..m.group.places { mass *= 10.0 }
+        }
+        if mass < 9007199254740992.0 { mass = std.f64.floor(mass + 0.5) }
+        s.n = std.num.min(100.0, mass).to_u64()
+        let portion = mass / s.n.to_f64()
+        if mass < 9007199254740992.0 { portion = std.f64.floor(portion) }
+        for i in 0..s.n {
+            let child = m
+            child.group = unit(s.tick + 135 + (i * 31) % 167)
+            child.group.mass = portion
+            if m.group.places > 2 { child.group.places = m.group.places - 2 }
+            if mass < 9007199254740992.0 && i < (mass - portion * s.n.to_f64()).to_u64() { child.group.mass += 1.0 }
+            child.life = newborn(i, (m.life.strain + i * 41) % 256)
+            child.life.energy = m.life.energy
+            child.life.family = m.life.family
+            if i > 0 && child.life.strain % 4 == 0 {
+                child.kind = if child.life.strain % 12 == 0 { PLANT } else if child.life.strain % 12 == 4 { GRAZER } else { HUNTER }
+            }
+            let t = i.to_f64() * GOLDEN + m.life.strain.to_f64()
+            let r = 0.53 * std.f64.sqrt(i.to_f64())
+            child.x = r * std.f64.cos(t)
+            child.y = r * std.f64.sin(t)
+            child.x += 0.65 * std.f64.sin(child.y * 0.7)
+            child.y += 0.41 * std.f64.sin(child.x)
+            child.u = -0.001 * child.y
+            child.v = 0.001 * child.x
+            install(mut s, mut a, i, child)
+        }
+    }
+    scatter(mut s)
+}
+
+priv fn leave(mut s: FastSim, mut a: Colony) {
+    let layer = try { a.layers.pop()? } catch { std.NotFound {} => return }
+    if a.archive.len() + s.n > 80000 {
+        clear_history(mut a)
+        for i in 0..s.n { a.groups[i].count = 0 }
+    }
+    let start = a.archive.len()
+    let energy = 0.0
+    let gut = 0.0
+    for i in 0..s.n {
+        let item = member(s, a, i)
+        item.x /= layer.factor
+        item.y /= layer.factor
+        let share = item.group.mass / a.population
+        energy += share * item.life.energy
+        gut += share * item.life.gut
+        a.archive.push(item)
+    }
+    let n = s.n
+    let mass = a.population
+    s.n = layer.members.len()
+    a.saved -= s.n
+    let multiplier: f64 = 1.0
+    for _i in layer.decades..a.decades { multiplier *= 0.1 }
+    a.population = 0.0
+    for i in 0..s.n {
+        let m = layer.members[i]
+        m.group.due += s.tick - layer.tick
+        if layer.epoch != a.epoch { m.group.count = 0 }
+        if layer.decades < a.decades {
+            m.group.mass = std.num.max(1.0, std.f64.floor(m.group.mass * multiplier))
+            m.group.places = 0
+            m.group.count = 0
+        }
+        if i == layer.index {
+            m.group.wide = layer.factor == 1.0
+            m.group.places = 0
+            m.group.start = start
+            m.group.count = n
+            m.group.mass = mass
+            m.life.energy = energy
+            m.life.gut = gut
+        }
+        a.population += m.group.mass
+        install(mut s, mut a, i, m)
+    }
+    a.cx = layer.cx
+    a.cy = layer.cy
+    a.zoom = layer.zoom
+    a.level = layer.level
+    scatter(mut s)
+}
+
+priv fn focus(mut s: FastSim, mut a: Colony, x: f64, y: f64, pointer: bool) {
+    let pick = s.n
+    let best: f64 = 1000000000.0
+    for i in 0..s.n {
+        if a.groups[i].mass < 2.0 { continue }
+        let dx = (s.xs[i] - a.cx) * a.zoom - x
+        let dy = (s.ys[i] - a.cy) * a.zoom - y
+        if std.f64.abs(dx + x) > 920.0 || std.f64.abs(dy + y) > 560.0 { continue }
+        let d = dx * dx + dy * dy
+        let hit = skin(s.kinds[i], s.life[i]) * a.zoom + 12.0
+        if pointer && d > hit * hit { continue }
+        if d < best {
+            best = d
+            pick = i
+        }
+    }
+    if pick < s.n { enter(mut s, mut a, pick) }
+}
+
+test "microscope reaches single units from a googol and returns" {
+    let a = colony()
+    let s = seeded(1000, BALL_R, 0)
+    magnitude(mut s, mut a, 100)
+    assert std.f64.abs(a.population / 1.0e100 - 1.0) < 0.000001
+    for _i in 0..49 { enter(mut s, mut a, 0) }
+    assert a.layers.len() == 49 && a.groups[0].mass == 1.0
+    assert s.n == 10
+    for _i in 0..49 { leave(mut s, mut a) }
+    assert a.layers.len() == 0 && s.n == 1000
+    assert std.f64.abs(a.population / 1.0e100 - 1.0) < 0.000001
+}
+
+test "microscope carries child growth back to the wider world" {
+    let a = colony()
+    let s = seeded(1000, BALL_R, 0)
+    magnitude(mut s, mut a, 15)
+    enter(mut s, mut a, 0)
+    let x = s.xs[9]
+    let zoom = a.zoom
+    divide(mut s, mut a, 0)
+    leave(mut s, mut a)
+    assert a.population == 1000010000000000.0
+    enter(mut s, mut a, 0)
+    assert s.xs[9] == x && a.zoom == zoom
+    assert s.n == 101 && a.population == 1010000000000.0
+}
+
+test "microscope ignores empty scroll targets and preserves septillion scale" {
+    let a = colony()
+    let s = seeded(1000, BALL_R, 0)
+    magnitude(mut s, mut a, 24)
+    assert std.f64.abs(a.population / 1.0e24 - 1.0) < 0.000001
+    focus(mut s, mut a, 900.0, 545.0, true)
+    assert a.layers.len() == 0
+    focus(mut s, mut a, 0.0, 0.0, false)
+    assert a.layers.len() == 1
+    leave(mut s, mut a)
+    assert a.saved == 0
+}

@@ -88,9 +88,7 @@ priv fn project(s: FastSim, mut c: Canvas, grid: bool, scale: f64, cx: f64, cy: 
         let color = c.palette[s.kinds[i]]
         let radius = ring_radius(s.kinds[i], s.life[i], s.n > 4000)
         if s.open_space {
-            let size = body_size(s.kinds[i], s.life[i])
-            let age = std.num.min(1.0, s.life[i].age.to_f64() / 56.0)
-            radius = std.num.clamp((scale * (0.085 + size * 0.15) * (0.74 + age * 0.26) + 0.5).to_u64(), 2, 60)
+            radius = std.num.clamp((scale * skin(s.kinds[i], s.life[i]) + 0.5).to_u64(), 2, 60)
         }
         ring(mut c.pixels, mut c.dirty, c.outlines[radius], x, y, color)
     }
@@ -110,10 +108,15 @@ priv fn project(s: FastSim, mut c: Canvas, grid: bool, scale: f64, cx: f64, cy: 
 // ---------------------------------------------------------------------------
 
 @derive(Eq, Show, Copy)
-pub enum Msg { Quit, Pause, Reset, Snap, Step, Stir, Grid, Blend, Count, Evolve, Wave, Home, Grow }
+pub enum Msg { Quit, Pause, Reset, Snap, Step, Stir, Grid, Blend, Count, Evolve, Wave, Home, Grow, Scale, Inside, Outside }
 
 @derive(Copy)
 priv struct UiState {
+    power: u64
+    depth: u64
+    joins: u64
+    inside: bool
+    outside: bool
     growing: bool
     home: bool
     population: u64
@@ -150,13 +153,21 @@ priv fn draw_app(s: UiState, mut v: ui.View<Msg>) {
             v.button("wave", "Flow ${s.seed % 25}", Msg.Wave)
             v.button("grow", if s.growing { "Dish" } else { "Grow" }, Msg.Grow)
             if s.growing { v.button("home", "Fit", Msg.Home) }
-            v.text("events", "${s.meals} meals   ${s.births} offspring   ${s.fights} fights   ${s.bonds} bonds", ui.StyleId.none())
+            if s.growing {
+                let next = if s.power == 0 { "Quadrillion" } else if s.power == 15 { "Septillion" } else if s.power == 24 { "Googol" } else { "3 founders" }
+                v.button("scale", "Start $next", Msg.Scale)
+                v.text("mergers", "${s.joins} joins   ${s.fights} fights", ui.StyleId.none())
+            } else { v.text("events", "${s.meals} meals   ${s.births} offspring   ${s.fights} fights   ${s.bonds} bonds", ui.StyleId.none()) }
         }
         v.image("water", ui.Size { w: 920.0, h: 560.0 }, s.img)
         v.row("hud", ui.Box { gap: 14.0 }) { mut v =>
             v.button("pause", if s.paused { "Resume" } else { "Pause" }, Msg.Pause)
             v.button("step", "Step", Msg.Step)
             v.button("stir", "Stir", Msg.Stir)
+            if s.growing {
+                v.button("inside", "Dive", Msg.Inside)
+                v.button("outside", "Back", Msg.Outside)
+            }
             if !s.growing { v.button("count", if s.dense { "2,500" } else { "10,000" }, Msg.Count) }
             v.button("grid", if s.grid { "Hide grid" } else { "Show grid" }, Msg.Grid)
             v.button("blend", if s.pic { "Use FLIP 94%" } else { "Use PIC" }, Msg.Blend)
@@ -169,7 +180,11 @@ priv fn draw_app(s: UiState, mut v: ui.View<Msg>) {
             let stats = "$count particles     ·     $mode     ·     Frame ${s.frames}     ·     ${s.rate_per_s} steps/s     ·     ${s.cells} active nodes"
             if s.growing {
                 let pop = if s.decades == 0 { "${s.population}" } else { "~${s.population}e${s.decades}" }
-                stats = "$pop units   ·   ${s.active} rings   ·   level ${s.level}   ·   ${s.rate_per_s} steps/s     Drag to pull   /   Right-drag to pan   /   Scroll to zoom"
+                if s.population >= 1000 && s.population < 10000 && s.decades > 0 {
+                    let n = s.population
+                    pop = "~${n / 1000}.${n / 100 % 10}${n / 10 % 10}${n % 10}e${s.decades + 3}"
+                }
+                stats = "$pop units   ·   ${s.active} rings   ·   depth ${s.depth}   ·   ${s.rate_per_s} steps/s    Drag to pull  /  Right-drag to pan  /  Scroll to zoom"
             }
             v.text("stats", stats, ui.StyleId.none())
         }
@@ -186,6 +201,12 @@ priv fn on_app(mut s: UiState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmd
             s.single = true
         }
         .Home => s.home = true
+        .Inside => s.inside = true
+        .Outside => s.outside = true
+        .Scale => {
+            s.power = if s.power == 0 { 15 } else if s.power == 15 { 24 } else if s.power == 24 { 100 } else { 0 }
+            s.resetting = true
+        }
         .Grow => {
             s.growing = !s.growing
             s.resetting = true
@@ -253,8 +274,8 @@ priv fn bench(n: u64, steps: u64, seed: u64) -> u8 needs { std.sys.Clock, std.sy
 }
 
 /// Open, run a fixed number of frames, screenshot, quit — scripted proof.
-priv fn selfie(frames: u64, dense: bool, seed: u64) -> u8 needs { ui.WindowHost, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
-    let rc = run_window(true, frames, dense, seed)
+priv fn selfie(frames: u64, dense: bool, seed: u64, power: u64) -> u8 needs { ui.WindowHost, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+    let rc = run_window(true, frames, dense, seed, power)
     if rc != 0 { return rc }
     let saved = std.sys.Fs.exists("eco_selfie.png") ?? false
     let b = std.bytes.Bytes.new()
@@ -272,6 +293,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.En
                 seed = (std.num.parse_u64(args[i + 1]) ?? 0) % 8388608000
             }
         }
+        let power: u64 = if args.contains("--googol") { 100 } else if args.contains("--septillion") { 24 } else if args.contains("--quadrillion") { 15 } else { 0 }
         if args.contains("--bench") {
             let n = PARTICLES
             let steps = 600
@@ -281,30 +303,35 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.En
                 if args[i] == "--particles" && i + 1 < args.len() { nn = std.num.parse_u64(args[i + 1]) ?? nn }
                 if args[i] == "--steps" && i + 1 < args.len() { ss = std.num.parse_u64(args[i + 1]) ?? ss }
             }
-            if args.contains("--grow") { return grow_bench(ss, seed)? }
+            if args.contains("--grow") { return grow_bench(ss, seed, power)? }
             return bench(nn, ss, seed)?
         }
         if args.contains("--selfie") {
-            return selfie(150, args.contains("--dense"), seed)?
+            return selfie(150, args.contains("--dense"), seed, power)?
         }
-        run_window(false, 0, args.contains("--dense"), seed)
+        run_window(false, 0, args.contains("--dense"), seed, power)
     }
 }
 
 /// The windowed event loop. `stop_after` > 0 runs exactly that many simulated
 /// frames then quits (selfie mode); otherwise it runs until closed.
-priv fn run_window(stop_after: bool, stop_frames: u64, dense: bool, seed: u64) -> u8 needs { ui.WindowHost, std.sys.Clock } {
+priv fn run_window(stop_after: bool, stop_frames: u64, dense: bool, seed: u64, power: u64) -> u8 needs { ui.WindowHost, std.sys.Clock } {
     let sh = ui.Window.open(960.0, 736.0, "eco", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
     if !sh.is_open() { return 2 }
     defer sh.close()
     let sim = seeded(PARTICLES, BALL_R, seed)
     let a = colony()
-    if !dense { founders(mut sim, mut a) }
+    if !dense { magnitude(mut sim, mut a, power) }
     let c = canvas()
     if dense { render_frame(sim, mut c, false) } else { project(sim, mut c, false, a.zoom, a.cx, a.cy) }
     let img = sh.upload_image(c.pixels.view_of(), FB_W, FB_H)
     if img.is_none() { return 2 }
     let app = UiState {
+        power: power
+        joins: 0
+        depth: 0
+        inside: false
+        outside: false
         growing: !dense
         home: false
         decades: 0
@@ -349,6 +376,14 @@ priv fn run_window(stop_after: bool, stop_frames: u64, dense: bool, seed: u64) -
             if !app.resetting && app.growing && gesture(mut sim, mut a, into[i]) { replaced = true }
             into[i] = empty_ev
         }
+        if app.inside || app.outside {
+            if app.growing && !app.resetting {
+                if app.inside { focus(mut sim, mut a, 0.0, 0.0, false) } else { leave(mut sim, mut a) }
+                replaced = true
+            }
+            app.inside = false
+            app.outside = false
+        }
         if app.home {
             a.auto_fit = true
             a.cx = 0.0
@@ -361,7 +396,7 @@ priv fn run_window(stop_after: bool, stop_frames: u64, dense: bool, seed: u64) -
             app.resetting = false
             sim = seeded(if app.dense || app.growing { PARTICLES } else { 2500 }, BALL_R, app.seed)
             a = colony()
-            if app.growing { founders(mut sim, mut a) }
+            if app.growing { magnitude(mut sim, mut a, app.power) }
             app.frames = 0
             app.steps = 0
             last_steps = 0
@@ -399,6 +434,8 @@ priv fn run_window(stop_after: bool, stop_frames: u64, dense: bool, seed: u64) -
                 app.decades = exponent
                 app.active = sim.n
                 app.level = a.level
+                app.joins = a.joins
+                app.depth = a.layers.len()
             } else { render_frame(sim, mut c, app.grid) }
             let next_img = sh.replace_image(app.img, c.pixels.view_of(), FB_W, FB_H)
             if next_img.is_none() { return 2 }

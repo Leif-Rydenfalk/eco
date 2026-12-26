@@ -1,0 +1,150 @@
+// foreman/win-8582 · The rendered membrane is also the collision surface.
+namespace eco
+
+priv fn skin(kind: u64, l: Life) -> f64 {
+    let age = std.num.min(1.0, l.age.to_f64() / 110.0)
+    std.num.max(l.shell, (0.085 + body_size(kind, l) * 0.15) * (0.74 + age * 0.26))
+}
+
+// Leave predation, dead matter and specialized organs to their own solvers.
+priv fn adhesive(s: FastSim, i: u64, j: u64) -> bool {
+    let x = s.kinds[i]
+    let y = s.kinds[j]
+    x != FOOD && x != DECAY && y != FOOD && y != DECAY &&
+        !edible(x, y) && !edible(y, x) && s.life[i].organ == CORE && s.life[j].organ == CORE
+}
+
+priv fn root_of(mut s: FastSim, index: u64) -> u64 {
+    let j = index
+    while s.ids[j] != j {
+        s.ids[j] = s.ids[s.ids[j]]
+        j = s.ids[j]
+    }
+    j
+}
+
+// Child coordinates are archived relative to the contact barycentre.
+// Reuse grid scratch between gather and scatter. Unaffected slots keep
+// their relative ordering. No grid rebuild or allocation per collision.
+priv fn collide(mut s: FastSim, mut a: Colony) {
+    let hits: u64 = 0
+    for k in 0..s.pairs.len() {
+        let p = s.pairs[k]
+        if p.q > 0.90 || !adhesive(s, p.i, p.j) { continue }
+        let x = s.xs[p.j] - s.xs[p.i]
+        let y = s.ys[p.j] - s.ys[p.i]
+        let r = skin(s.kinds[p.i], s.life[p.i]) + skin(s.kinds[p.j], s.life[p.j])
+        if x * x + y * y > r * r { continue }
+        if x * (s.vxs[p.j] - s.vxs[p.i]) + y * (s.vys[p.j] - s.vys[p.i]) > 0.0 { continue }
+        // Collect the entire contact graph before moving any centre.
+        s.pairs[hits] = p
+        hits += 1
+    }
+    if hits == 0 { return }
+    for j in 0..s.n { s.ids[j] = j }
+    for k in 0..hits {
+        let p = s.pairs[k]
+        let i = root_of(mut s, p.i)
+        let j = root_of(mut s, p.j)
+        if i == j { continue }
+        if a.archive.len() + 2 > 80000 {
+            clear_history(mut a)
+            for h in 0..s.n { a.groups[h].count = 0 }
+        }
+        let left = member(s, a, i)
+        let right = member(s, a, j)
+        let m = if left.group.mass >= right.group.mass { left } else { right }
+        let total = left.group.mass + right.group.mass
+        let f = right.group.mass / total
+        m.x = left.x + (right.x - left.x) * f
+        m.y = left.y + (right.y - left.y) * f
+        m.u = left.u + (right.u - left.u) * f
+        m.v = left.v + (right.v - left.v) * f
+        m.life.parent = i
+        m.life.energy = left.life.energy * (1.0 - f) + right.life.energy * f
+        m.life.gut = left.life.gut * (1.0 - f) + right.life.gut * f
+        let ra = skin(left.kind, left.life)
+        let rb = skin(right.kind, right.life)
+        m.life.shell = std.num.min(0.36, std.f64.sqrt(ra * ra + rb * rb))
+        m.group.mass = total
+        m.group.places = 0
+        m.group.spatial = false
+        m.group.wide = false
+        m.group.count = 2
+        m.group.depth = a.level
+        m.group.start = a.archive.len()
+        left.life.parent = 0
+        right.life.parent = 1
+        left.x -= m.x
+        left.y -= m.y
+        left.u -= m.u
+        left.v -= m.v
+        right.x -= m.x
+        right.y -= m.y
+        right.u -= m.u
+        right.v -= m.v
+        a.archive.push(left)
+        a.archive.push(right)
+        install(mut s, mut a, i, m)
+        s.ids[j] = i
+        a.joins += 1
+    }
+    s.pairs.clear()
+    let n: u64 = 0
+    for i in 0..s.n {
+        if s.ids[i] == i {
+            s.next[i] = n
+            n += 1
+        }
+    }
+    for i in 0..s.n {
+        if s.ids[i] != i { continue }
+        let parent = s.life[i].parent
+        let target = root_of(mut s, parent)
+        s.life[i].parent = s.next[target]
+        if i != s.next[i] {
+            let moved = member(s, a, i)
+            let slot = s.next[i]
+            install(mut s, mut a, slot, moved)
+        }
+    }
+    s.n = n
+}
+
+test "contact joins touching living rings immediately and conserves momentum" {
+    let a = colony()
+    let s = seeded(8, BALL_R, 0)
+    founders(mut s, mut a)
+    for i in 0..3 {
+        s.xs[i] = i.to_f64() * 0.21
+        s.ys[i] = 0.0
+        s.kinds[i] = PLANT
+        s.vxs[i] = 0.02 - i.to_f64() * 0.012
+        s.vys[i] = 0.0
+    }
+    scatter(mut s)
+    neighbors(mut s)
+    collide(mut s, mut a)
+    assert a.joins == 2 && s.n == 1
+    assert a.groups[0].mass == 3.0
+    assert std.f64.abs(s.vxs[0] - 0.008) < 0.000001
+    assert std.f64.abs(s.xs[0] - 0.21) < 0.000001
+    assert s.life[0].shell > 0.16
+    assert a.level == 0
+}
+
+test "contact leaves separating daughters and prey independent" {
+    let a = colony()
+    let s = seeded(8, BALL_R, 0)
+    founders(mut s, mut a)
+    for i in 0..3 {
+        s.xs[i] = i.to_f64() * 0.16
+        s.ys[i] = 0.0
+        s.kinds[i] = if i == 2 { GRAZER } else { PLANT }
+        s.vxs[i] = if i == 1 { 0.02 } else { 0.0 }
+    }
+    scatter(mut s)
+    neighbors(mut s)
+    collide(mut s, mut a)
+    assert s.n == 3 && a.joins == 0
+}

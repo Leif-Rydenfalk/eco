@@ -26,6 +26,19 @@ around the pointer. **Fit** recenters the colony and resumes tracking.
 **Dish** switches to the fixed-size experiment. **Grow** returns to a new
 colony. Switching modes restarts the simulation.
 
+The **Start** button cycles through a quadrillion (10^15), a septillion
+(10^24), a googol (10^100) and three founders. Each starts a new world.
+The corresponding launch flags are `--quadrillion`, `--septillion` and
+`--googol`. Large worlds start with 1,000 active groups. Counts are
+represented populations. The screen reports the current view.
+
+Scroll into a group or use **Dive** to enter the nearest visible group
+to the center. **Back** returns to the previous view. Outer siblings
+pause during a dive and the parent receives the updated population,
+energy and gut on return. Unexplored groups generate up to 100 children
+per level. The navigation stack holds up to 80,000 suspended members.
+A fresh googol takes 49 dives to reach single units along a pristine path.
+
 The open plane has no radial wall. Ending a pan in empty space discovers
 another three-cell pocket with coordinate-dependent strains. These pockets
 join the simulation when discovered. The engine does not precompute an
@@ -33,8 +46,12 @@ infinite background.
 
 Every division adds a ring or a copy of the active group. A basal supply
 allows continued growth, and digestion shortens the division interval.
-Attached parts stay near their core while unlinked neighbors resist
-crowding. The ecology also reuses food slots for specialized organs.
+The first division starts after about two seconds at 30 steps per second.
+Later divisions usually take four to nine seconds. Compatible living cores
+attract as they approach. When their ring surfaces touch, the connected
+set becomes one moving body in that same step. The new ring combines
+their areas up to a radius of 0.36. Separating daughters, organs, prey and
+dead matter follow their own rules. The ecology also reuses food slots for specialized organs.
 
 Zooming out or reaching the 10,000-body working budget combines spatial
 neighbors. Children follow their parent's bin where possible. Each group
@@ -136,7 +153,8 @@ change it. See [the feature index](FEATURES.md) for mode numbers.
 ```sh
 blood check
 blood test
-blood test --engine vm -k colony
+blood test --engine vm -k contact
+./eco --bench --grow --googol --steps 600
 ./eco --bench --grow --steps 3350
 ./eco --bench --particles 10000 --steps 600 --seed 0
 ./eco --bench --particles 2500 --steps 3600 --seed 0

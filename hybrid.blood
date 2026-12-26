@@ -241,7 +241,7 @@ priv fn gather(mut s: FastSim) {
     s.mean_speed = sum / s.n.to_f64()
 }
 
-priv fn fast_step(mut s: FastSim) {
+priv fn integrate(mut s: FastSim) {
     neighbors(mut s)
     forces(mut s)
     ecology(mut s)
@@ -255,6 +255,10 @@ priv fn fast_step(mut s: FastSim) {
         }
     }
     s.tick += 1
+}
+
+priv fn fast_step(mut s: FastSim) {
+    integrate(mut s)
     scatter(mut s)
 }
 

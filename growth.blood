@@ -4,6 +4,9 @@ namespace eco
 
 @derive(Copy)
 priv struct Group {
+    wide: bool
+    spatial: bool
+    places: u64
     mass: f64
     start: u64
     count: u64
@@ -23,6 +26,10 @@ priv struct Member {
 }
 
 priv struct Colony {
+    saved: u64
+    layers: Vec<Layer>
+    epoch: u64
+    joins: u64
     groups: Vec<Group>
     archive: Vec<Member>
     level: u64
@@ -39,12 +46,12 @@ priv struct Colony {
 }
 
 priv fn unit(due: u64) -> Group {
-    Group { mass: 1.0, start: 0, count: 0, depth: 0, due: due }
+    Group { wide: false, spatial: false, places: 0, mass: 1.0, start: 0, count: 0, depth: 0, due: due }
 }
 
 priv fn colony() -> Colony {
     Colony {
-        groups: Vec.filled<Group>(PARTICLES, unit(0)), archive: []
+        saved: 0, layers: [], epoch: 0, joins: 0, groups: Vec.filled<Group>(PARTICLES, unit(0)), archive: []
         level: 0, zoom: 88.0, cx: 0.0, cy: 0.0, mx: 0.0, my: 0.0
         held: false, pan: false, auto_fit: true, decades: 0, population: 3.0
     }
@@ -63,7 +70,7 @@ priv fn founders(mut s: FastSim, mut a: Colony) {
         s.vys[i] = s.ys[i] * 0.005
         s.life[i] = newborn(i, (s.seed + 67 * i + 37) % 256)
         s.kinds[i] = if i == 0 { PLANT } else if i == 1 { GRAZER } else { HUNTER }
-        a.groups[i] = unit(41 + 13 * i)
+        a.groups[i] = unit(65 + 22 * i)
     }
     scatter(mut s)
 }
@@ -87,7 +94,7 @@ priv fn install(mut s: FastSim, mut a: Colony, i: u64, m: Member) {
 // parts to their core's bin before collecting the child offsets.
 priv fn pack(mut s: FastSim, mut a: Colony, widen: bool) {
     if a.archive.len() + s.n > 80000 {
-        a.archive.clear()
+        clear_history(mut a)
         for i in 0..s.n { a.groups[i].count = 0 }
     }
     s.gen += 1
@@ -156,6 +163,9 @@ priv fn pack(mut s: FastSim, mut a: Colony, widen: bool) {
                 a.archive[j].u = a.archive[j].u * scale - m.u
                 a.archive[j].v = a.archive[j].v * scale - m.v
             }
+            m.group.wide = false
+            m.group.spatial = true
+            m.group.places = 0
             m.group.start = start
             m.group.count = end - start
             m.group.depth = a.level + (if widen { 1 } else { 0 })
@@ -204,7 +214,7 @@ priv fn refine(mut s: FastSim, mut a: Colony, descend: bool) {
     while i < s.n {
         let m = member(s, a, i)
         let g = m.group
-        if g.mass <= 1.0 || (g.depth <= a.level && a.level > 0 && descend) || std.f64.abs(m.x - a.cx) * a.zoom > 1024.0 || std.f64.abs(m.y - a.cy) * a.zoom > 680.0 {
+        if (!g.spatial && (g.places > 0 || g.count > 0)) || g.mass <= 1.0 || (g.depth <= a.level && a.level > 0 && descend) || std.f64.abs(m.x - a.cx) * a.zoom > 1024.0 || std.f64.abs(m.y - a.cy) * a.zoom > 680.0 {
             i += 1
             continue
         }
@@ -280,7 +290,7 @@ priv fn divide(mut s: FastSim, mut a: Colony, i: u64) {
     s.vxs[i] -= 0.015 * x
     s.vys[i] -= 0.015 * y
     s.life[i].energy = 0.44
-    let delay: u64 = if k < 100 { 49 } else { 82 }
+    let delay: u64 = if k < 100 { 128 } else { 230 }
     // Digestion accelerates division. The open medium provides a slower
     // basal growth path even to a lineage cut off from prey.
     if l.digested > 0.12 {
@@ -298,12 +308,13 @@ priv fn divide(mut s: FastSim, mut a: Colony, i: u64) {
 priv fn grow(mut s: FastSim, mut a: Colony) {
     // Keep weighted sums finite through long runs. Far beyond exact integer
     // resolution, one statistical unit can stand for a power of ten.
-    if a.population > 1.0e100 {
+    if a.population > 1.0e240 {
         a.decades += 60
-        a.archive.clear()
+        clear_history(mut a)
         a.population = 0.0
         for i in 0..s.n {
             a.groups[i].count = 0
+            a.groups[i].places = 0
             a.groups[i].mass = std.num.max(1.0, std.f64.floor(a.groups[i].mass * 1.0e-60))
             a.population += a.groups[i].mass
         }
@@ -328,7 +339,9 @@ priv fn grow(mut s: FastSim, mut a: Colony) {
         a.zoom += (target - a.zoom) * 0.04
     }
     if old != s.n { scatter(mut s) }
-    fast_step(mut s)
+    integrate(mut s)
+    collide(mut s, mut a)
+    scatter(mut s)
 }
 
 priv fn zoom_at(mut s: FastSim, mut a: Colony, factor: f64) {
@@ -337,8 +350,18 @@ priv fn zoom_at(mut s: FastSim, mut a: Colony, factor: f64) {
     a.zoom = std.num.clamp(a.zoom * factor, 0.5, 190.0)
     a.cx += a.mx * (1.0 / before - 1.0 / a.zoom)
     a.cy += a.my * (1.0 / before - 1.0 / a.zoom)
+    if factor < 1.0 && a.zoom < 40.0 && a.layers.len() > 0 {
+        leave(mut s, mut a)
+        return
+    }
     if a.zoom < 10.0 && s.n > 1 { pack(mut s, mut a, true) }
-    if factor > 1.0 && a.zoom > 22.0 && (a.level > 0 || a.population > s.n.to_f64()) { unfold(mut s, mut a) }
+    if factor > 1.0 && a.zoom > 22.0 && a.level > 0 {
+        unfold(mut s, mut a)
+    } else if factor > 1.0 && a.zoom > 160.0 {
+        let x = a.mx
+        let y = a.my
+        focus(mut s, mut a, x, y, true)
+    }
 }
 
 priv fn pull(mut s: FastSim, a: Colony) {
@@ -367,11 +390,21 @@ priv fn estimate(mass: f64, decades: u64) -> (u64, u64) {
     (n.to_u64(), e)
 }
 
-priv fn grow_bench(steps: u64, seed: u64) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+priv fn grow_bench(steps: u64, seed: u64, power: u64) -> u8 needs { std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
     let s = seeded(PARTICLES, BALL_R, seed)
     let a = colony()
-    founders(mut s, mut a)
-    for _i in 0..steps { grow(mut s, mut a) }
+    magnitude(mut s, mut a, power)
+    let timer = std.time.Timer.start()
+    let worst: u64 = 0
+    let join_peak: u64 = 0
+    for _i in 0..steps {
+        let then = std.time.Timer.elapsed_ns(timer)
+        let before = a.joins
+        grow(mut s, mut a)
+        let ns = std.time.Timer.elapsed_ns(timer) - then
+        worst = std.num.max(worst, ns)
+        if a.joins > before { join_peak = std.num.max(join_peak, ns) }
+    }
     neighbors(mut s)
     let mass = 0.0
     let close: u64 = 0
@@ -380,8 +413,8 @@ priv fn grow_bench(steps: u64, seed: u64) -> u8 needs { std.sys.Stdio } fails { 
         let p = s.pairs[k]
         if p.q < 0.40 && s.life[p.i].parent != p.j && s.life[p.j].parent != p.i { close += 1 }
     }
-    let (total, power) = estimate(mass, a.decades)
-    std.sys.Stdio.write_out("grow steps=$steps population=${total}e${power} active=${s.n} level=${a.level} close=$close fights=${s.fights} bonds=${s.bonds} meals=${s.meals} zoom=${a.zoom.to_u64()}\n")?
+    let (total, digits) = estimate(mass, a.decades)
+    std.sys.Stdio.write_out("grow steps=$steps population=${total}e${digits} active=${s.n} joins=${a.joins} peak_us=${worst / 1000} join_peak_us=${join_peak / 1000} level=${a.level} close=$close fights=${s.fights} bonds=${s.bonds} meals=${s.meals} zoom=${a.zoom.to_u64()}\n")?
     if std.f64.abs(a.population - mass) < 0.000000001 * mass && s.n <= PARTICLES { 0 } else { 4 }
 }
 
@@ -389,7 +422,12 @@ priv fn gesture(mut s: FastSim, mut a: Colony, ev: ui.engine.HostEvent) -> bool 
     if ev.kind == ui.engine.EV_UP || ev.kind == ui.engine.EV_BLUR {
         let moved = a.pan && ev.kind == ui.engine.EV_UP
         if moved {
-            if a.population > s.n.to_f64() { refine(mut s, mut a, false) }
+            for i in 0..s.n {
+                if a.groups[i].spatial {
+                    refine(mut s, mut a, false)
+                    break
+                }
+            }
             explore(mut s, mut a)
         }
         a.held = false
@@ -450,16 +488,17 @@ test "colony starts with three cells and expands beyond its original slots" {
     let s = seeded(32, BALL_R, 0)
     founders(mut s, mut a)
     assert s.n == 3 && a.population == 3.0
-    for _i in 0..90 { grow(mut s, mut a) }
-    assert s.n == 6 && a.population == 6.0
+    for _i in 0..112 { grow(mut s, mut a) }
+    assert s.n + a.joins == 6 && a.population == 6.0
+    let grown = s.n
     a.cx = 300.0
     explore(mut s, mut a)
     explore(mut s, mut a)
-    assert s.n == 9
-    let strain = s.life[6].strain
+    assert s.n == grown + 3
+    let strain = s.life[grown].strain
     a.cx = 600.0
     explore(mut s, mut a)
-    assert s.n == 12 && s.life[9].strain != strain
+    assert s.n == grown + 6 && s.life[grown + 3].strain != strain
 }
 
 test "colony combines momentum and translates archived daughters together" {
