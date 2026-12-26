@@ -1,0 +1,337 @@
+// foreman/win-8582 · Local coordinates keep atomic offsets separate from
+// orbital translations. Each child address names a specific parent particle.
+namespace eco
+
+@derive(Copy)
+priv struct Habitat {
+    key: u64, layer: u64, meters: f64
+    parent: u64, tx: i64, ty: i64, slot: u64
+    cx: f64, cy: f64, zoom: f64
+    radius: f64, reserve: f64, identity: u64, material: u64, strain: u64
+}
+
+priv fn model(layer: u64) -> u64 {
+    if layer == 4 { return 3 }
+    if layer == 5 || layer == 7 { return 5 }
+    if layer == 6 { return 4 }
+    if layer == 8 { return 6 }
+    if layer == 9 { return 7 }
+    if layer == 10 || layer == 11 { return 8 }
+    if layer == 12 { return 9 }
+    layer
+}
+
+priv fn initial_layer(b: u64) -> u64 {
+    if b < 4 { return b }
+    if b == 4 { return 6 }
+    if b == 9 { return 12 }
+    b + 2
+}
+
+priv fn title(layer: u64) -> str {
+    if layer == 2 { return "2  Lattice" }
+    if layer == 4 { return "4  Chromatin" }
+    if layer == 5 { return "5  Organelles" }
+    if layer == 6 { return "6  Cells" }
+    if layer == 7 { return "7  Tissue" }
+    if layer == 8 { return "8  Fish & plants" }
+    if layer == 9 { return "9  Humans & habitats" }
+    if layer == 10 { return "10  Towns" }
+    if layer == 11 { return "11  Regions" }
+    if layer == 12 { return "12  Planets" }
+    label(layer)
+}
+
+priv fn view_zoom(b: u64) -> f64 {
+    if b == 9 { return 11.0 }
+    if b == 6 { return 12.0 }
+    9.0
+}
+
+priv fn habitat(key: u64, layer: u64, unit: f64, parent: u64, tx: i64, ty: i64, slot: u64, radius: f64) -> Habitat {
+    Habitat { key: key, layer: layer, meters: unit, parent: parent, tx: tx, ty: ty, slot: slot
+        cx: 0.0, cy: 0.0, zoom: view_zoom(model(layer)), radius: radius, reserve: 0.0, identity: 0, material: FOOD, strain: 0 }
+}
+
+priv fn child_unit(layer: u64, radius_m: f64) -> f64 {
+    // At molecular resolution a ring is a bonded site, with distances
+    // resolved inside the site rather than another sheet of living cells.
+    if layer == 0 { return 0.00000000016 }
+    if layer == 1 { return 0.00000000042 }
+    if layer == 2 { return 0.00000000055 }
+    if layer == 3 { return 0.000000001 }
+    if layer == 4 { return 0.000000025 }
+    if layer == 5 { return 0.00000045 }
+    if layer == 6 { return 0.000018 }
+    if layer == 7 { return 0.00042 }
+    if layer == 8 { return 0.036 }
+    if layer == 9 { return 1.5 }
+    if layer == 10 { return 230.0 }
+    radius_m / 120.0
+}
+
+priv fn address(parent: u64, tx: i64, ty: i64, slot: u64) -> u64 {
+    let v = (parent ^ cell_key(tx, ty)).wrapping_mul(MIX)
+    (v ^ (v >> 31) ^ slot).wrapping_mul(7809847782465536323)
+}
+
+priv fn current_band(w: Atlas) -> u64 { model(w.domains[w.here].layer) }
+
+priv fn load_camera(w: Atlas, mut a: Colony) {
+    let h = w.domains[w.here]
+    a.cx = h.cx
+    a.cy = h.cy
+    a.zoom = h.zoom
+}
+
+priv fn save_camera(mut w: Atlas, a: Colony) {
+    w.domains[w.here].cx = a.cx
+    w.domains[w.here].cy = a.cy
+    w.domains[w.here].zoom = a.zoom
+}
+
+priv fn descend_at(mut w: Atlas, s: FastSim, mut a: Colony, mx: f64, my: f64) {
+    let h = w.domains[w.here]
+    if h.layer == 0 { return }
+    let x = a.cx + mx / a.zoom
+    let y = a.cy + my / a.zoom
+    let tx: i64 = 0
+    let ty: i64 = 0
+    let slot: u64 = 0
+    let radius = 0.3
+    let material = FOOD
+    let strain: u64 = 0
+    let best = 1.0e80
+    if w.here == w.home {
+        for j in 0..s.n {
+            let dx = x - s.xs[j]
+            let dy = y - s.ys[j]
+            let d = dx * dx + dy * dy
+            if d < best {
+                best = d
+                slot = j
+                radius = skin(s.kinds[j], s.life[j])
+                material = s.kinds[j]
+                strain = s.life[j].strain
+            }
+        }
+    }
+    for i in 0..w.regions.len() {
+        if w.regions[i].domain != w.here || !w.regions[i].active { continue }
+        let f = w.regions[i].frame
+        let lx = (x - f.x) * f.co + (y - f.y) * f.sn
+        let ly = (y - f.y) * f.co - (x - f.x) * f.sn
+        for j in 0..w.regions[i].sim.n {
+            let dx = lx - w.regions[i].sim.xs[j]
+            let dy = ly - w.regions[i].sim.ys[j]
+            let d = dx * dx + dy * dy
+            if d < best {
+                best = d
+                tx = w.regions[i].tx
+                ty = w.regions[i].ty
+                slot = j
+                material = w.regions[i].sim.kinds[j]
+                strain = w.regions[i].sim.life[j].strain
+                radius = w.regions[i].sim.life[j].shell
+                if f.b == 4 { radius = skin(w.regions[i].sim.kinds[j], w.regions[i].sim.life[j]) }
+            }
+        }
+    }
+    if best == 1.0e80 { return }
+    if a.zoom > 65.0 && std.f64.sqrt(best) > radius + 14.0 / a.zoom { return }
+    let identity: u64 = 0
+    if w.here == w.home && tx == 0 && ty == 0 {
+        if a.groups[slot].identity == 0 {
+            a.serial += 1
+            a.groups[slot].identity = a.serial
+        }
+        identity = a.groups[slot].identity
+    }
+    save_camera(mut w, a)
+    if a.zoom > 65.0 { w.domains[w.here].zoom = 45.0 }
+    let key = address(h.key ^ h.layer.wrapping_mul(MIX), tx, ty, if identity == 0 { slot } else { identity })
+    let child = w.domains.len()
+    for i in 1..w.domains.len() {
+        if w.domains[i].parent == w.here && w.domains[i].tx == tx && w.domains[i].ty == ty && ((identity == 0 && w.domains[i].slot == slot) || (identity > 0 && w.domains[i].identity == identity)) {
+            w.domains[i].slot = slot
+            child = i
+            break
+        }
+    }
+    if child == w.domains.len() {
+        let meters = child_unit(h.layer - 1, radius * h.meters)
+        w.domains.push(habitat(key, h.layer - 1, meters, w.here, tx, ty, slot, radius))
+        w.domains[child].identity = identity
+        w.domains[child].material = material
+        w.domains[child].strain = strain
+        if h.layer == 7 && w.home == 999999999 { w.home = child }
+    }
+    w.here = child
+    load_camera(w, mut a)
+    stream(mut w, a)
+}
+
+priv fn ascend_from(mut w: Atlas, mut a: Colony) {
+    if w.here == 0 { return }
+    save_camera(mut w, a)
+    if a.zoom < 6.5 { w.domains[w.here].zoom = view_zoom(current_band(w)) }
+    let h = w.domains[w.here]
+    w.here = h.parent
+    load_camera(w, mut a)
+    stream(mut w, a)
+}
+
+// Time dilation uses a square-root length law, an illustrative dynamical
+// time for fixed acceleration. Explicit ticks are bounded at either end.
+priv fn clock_rate(meters: f64, zoom: f64) -> f64 {
+    std.f64.sqrt(meters * 10.0 / (0.036 * zoom))
+}
+
+priv fn travel(mut a: Colony, factor: f64) {
+    let old = a.zoom
+    a.zoom = std.num.clamp(old * factor, 4.0, 100.0)
+    a.cx += a.mx * (1.0 / old - 1.0 / a.zoom)
+    a.cy += a.my * (1.0 / old - 1.0 / a.zoom)
+}
+
+// Aggregate child motion and metabolism back to the exact enclosing ring.
+// Compute in the child's moving frame, then rotate into the parent frame.
+priv fn feedback(mut w: Atlas, mut s: FastSim, a: Colony) {
+    if w.here == 0 { return }
+    let h = w.domains[w.here]
+    let fuel = 0.0
+    let x = 0.0
+    let y = 0.0
+    let mass = 0.0
+    for i in 0..w.fluid.grains.len() {
+        let p = w.fluid.grains[i]
+        let m = p.r * p.r
+        x += m * p.u
+        y += m * p.v
+        fuel += m * p.density
+        mass += m
+    }
+    if mass <= 0.0 { return }
+    let ratio = h.meters / w.domains[h.parent].meters
+    let dx = x / mass * ratio * 0.025
+    let dy = y / mass * ratio * 0.025
+    let stress = fuel / mass - 1.0
+    w.domains[w.here].reserve = stress
+    if h.parent == w.home && h.tx == 0 && h.ty == 0 {
+        if h.slot < s.n && a.groups[h.slot].identity == h.identity {
+            s.vxs[h.slot] += dx
+            s.vys[h.slot] += dy
+            s.life[h.slot].energy = std.num.max(0.0, s.life[h.slot].energy - stress * 0.00001)
+        }
+        return
+    }
+    for i in 0..w.regions.len() {
+        if w.regions[i].domain != h.parent || w.regions[i].tx != h.tx || w.regions[i].ty != h.ty { continue }
+        let f = w.regions[i].frame
+        w.regions[i].sim.vxs[h.slot] += f.co * dx + f.sn * dy
+        w.regions[i].sim.vys[h.slot] += f.co * dy - f.sn * dx
+        let e = w.regions[i].sim.life[h.slot].energy
+        w.regions[i].sim.life[h.slot].energy = std.num.max(0.0, e - stress * 0.00001)
+        return
+    }
+}
+
+test "zoom scale and simulation clock are monotone from planets to atoms" {
+    let m = 6371000.0 / 1.2
+    for i in 0..12 {
+        let next = child_unit(11 - i, m * 0.3)
+        assert next < m
+        assert clock_rate(next, 10.0) < clock_rate(m, 10.0)
+        assert clock_rate(m, 44.0) < clock_rate(m, 11.0)
+        m = next
+    }
+    assert m < 0.000000001
+}
+
+test "fish tissue remembers its parent and a trip through the cell interior" {
+    let w = atlas(123)
+    let s = seeded(PARTICLES, BALL_R, 123)
+    let a = colony()
+    start_atlas(mut w, mut s, mut a, 6, 0)
+    assert w.domains[w.here].layer == 8
+    let fish = w.here
+    let target = w.regions.len()
+    for i in 0..w.regions.len() {
+        if w.regions[i].domain == fish && w.regions[i].tx == 0 && w.regions[i].ty == 0 { target = i }
+    }
+    assert target < w.regions.len()
+    let x = w.regions[target].sim.xs[0]
+    let y = w.regions[target].sim.ys[0]
+    a.zoom = 70.0
+    let f = w.regions[target].frame
+    a.cx = x * f.co - y * f.sn - 6.0
+    a.cy = x * f.sn + y * f.co
+    descend_at(mut w, s, mut a, 420.0, 0.0)
+    assert w.domains[w.here].parent == fish && w.domains[w.here].slot == 0
+    let tissue = w.here
+    assert w.domains[tissue].strain == w.regions[target].sim.life[0].strain
+    let energy = w.regions[target].sim.life[0].energy
+    advance_atlas(mut w, mut s, mut a)
+    assert w.regions[target].sim.life[0].energy < energy
+    descend_at(mut w, s, mut a, 0.0, 0.0)
+    assert w.here == w.home
+    let start = w.elapsed
+    advance_atlas(mut w, mut s, mut a)
+    assert w.elapsed > start
+    ascend_from(mut w, mut a)
+    assert w.here == tissue
+    ascend_from(mut w, mut a)
+    assert w.here == fish
+    assert w.regions[target].sim.xs[0] == x
+    a.zoom = 70.0
+    descend_at(mut w, s, mut a, 420.0, 0.0)
+    assert w.here == tissue
+}
+
+// A point remains relative to the moving parent. Summing planetary and
+// picometre offsets into a single float would erase the smallest positions.
+priv fn parent_origin(w: Atlas, s: FastSim, a: Colony, child: u64) -> (f64, f64, bool) {
+    let h = w.domains[child]
+    if h.parent == w.home && h.tx == 0 && h.ty == 0 {
+        if h.slot < s.n && a.groups[h.slot].identity == h.identity { return (s.xs[h.slot], s.ys[h.slot], true) }
+        return (0.0, 0.0, false)
+    }
+    for i in 0..w.regions.len() {
+        if w.regions[i].domain != h.parent || w.regions[i].tx != h.tx || w.regions[i].ty != h.ty { continue }
+        let f = w.regions[i].frame
+        let x = w.regions[i].sim.xs[h.slot]
+        let y = w.regions[i].sim.ys[h.slot]
+        return (f.x + f.co * x - f.sn * y, f.y + f.sn * x + f.co * y, true)
+    }
+    (0.0, 0.0, false)
+}
+
+// Resolve visited interiors at their physical scale as the enclosing
+// membrane grows on screen. Sub-pixel clusters share a single outline.
+priv fn interiors(w: Atlas, s: FastSim, a: Colony, mut c: Canvas) -> u64 {
+    let visible: u64 = 0
+    for d in 1..w.domains.len() {
+        let h = w.domains[d]
+        let radius = h.radius * a.zoom
+        if h.parent != w.here || radius < 10.0 { continue }
+        let (x, y, found) = parent_origin(w, s, a, d)
+        if !found { continue }
+        let scale = a.zoom * h.meters / w.domains[w.here].meters
+        let ox = 920.5 + (x - a.cx) * a.zoom
+        let oy = 560.5 + (y - a.cy) * a.zoom
+        if ox < -radius || ox > 1840.0 + radius || oy < -radius || oy > 1120.0 + radius { continue }
+        for i in 0..w.regions.len() {
+            if w.regions[i].domain != d { continue }
+            let f = w.regions[i].frame
+            let dx = f.x * scale
+            let dy = f.y * scale
+            let r = std.num.max(2.0, scale * 8.0)
+            if dx * dx + dy * dy > (radius - r) * (radius - r) || r > radius { continue }
+            if scale < 0.12 && (f.x != 0.0 || f.y != 0.0) { continue }
+            let color = c.palette[w.regions[i].sim.kinds[0]]
+            plot(mut c, std.num.min(60, r.to_u64()), (ox + dx).to_i64(), (oy + dy).to_i64(), color)
+            visible += 1
+        }
+    }
+    visible
+}

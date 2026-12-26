@@ -1,0 +1,171 @@
+// foreman/win-8582 · Hierarchical particle hash. Every material deposits
+// world position, velocity and area in one shared contact solve.
+namespace eco
+
+@derive(Copy)
+priv struct Grain {
+    x: f64, y: f64, u: f64, v: f64, r: f64, inv: f64
+    du: f64, dv: f64, density: f64, next: u64, tier: u64
+}
+
+@derive(Copy)
+priv struct Touch { i: u64, j: u64, d: f64, weight: f64 }
+
+priv struct Medium {
+    grains: Vec<Grain>
+    links: Vec<Touch>
+    heads: Vec<u64>
+    occupied: u64
+    highest: u64
+}
+
+priv fn medium() -> Medium {
+    Medium { grains: Vec.with_capacity<Grain>(16000), links: Vec.with_capacity<Touch>(48000)
+        heads: Vec.filled<u64>(65536, 0), occupied: 0, highest: 0 }
+}
+
+priv fn collect_grains(mut m: Medium, s: FastSim, f: Frame) {
+    for i in 0..s.n {
+        let r = f.size * (if f.b == 4 { skin(s.kinds[i], s.life[i]) } else { s.life[i].shell })
+        let tier: u64 = 0
+        let bound = 0.03125
+        while r > bound { tier += 1; bound *= 2.0 }
+        m.highest = std.num.max(m.highest, tier)
+        m.occupied = m.occupied | (1u64 << tier)
+        m.grains.push(Grain {
+            x: f.x + f.size * (f.co * s.xs[i] - f.sn * s.ys[i])
+            y: f.y + f.size * (f.sn * s.xs[i] + f.co * s.ys[i])
+            u: f.size * (f.co * s.vxs[i] - f.sn * s.vys[i])
+            v: f.size * (f.sn * s.vxs[i] + f.co * s.vys[i])
+            r: r, inv: 1.0 / (r * r + 0.000001), du: 0.0, dv: 0.0, density: 1.0, next: 0, tier: tier
+        })
+    }
+}
+
+priv fn bucket(x: i64, y: i64, tier: u64) -> u64 {
+    ((cell_key(x, y) ^ tier.wrapping_mul(7809847782465536323)).wrapping_mul(MIX)) >> 48
+}
+
+// Support radius is 1.6 times the sum of radii. A coarser bin spans
+// twice the maximum support, so four probes cover every possible pair.
+priv fn solve_medium(mut m: Medium) {
+    m.links.clear()
+    for i in 0..m.heads.len() { m.heads[i] = 0 }
+    for i in 0..m.grains.len() {
+        let p = m.grains[i]
+        let factor = 5.0 / (1u64 << p.tier).to_f64()
+        let k = bucket(floor_cell(p.x * factor), floor_cell(p.y * factor), p.tier)
+        m.grains[i].next = m.heads[k]
+        m.heads[k] = i + 1
+    }
+    for i in 0..m.grains.len() {
+        let p = m.grains[i]
+        for tier in p.tier..(m.highest + 1) {
+            if (m.occupied & (1u64 << tier)) == 0 { continue }
+            let factor = 5.0 / (1u64 << tier).to_f64()
+            let x = floor_cell(p.x * factor - 0.5)
+            let y = floor_cell(p.y * factor - 0.5)
+            for k in 0..4 {
+                let xx = x + (k % 2).to_i64()
+                let yy = y + (k / 2).to_i64()
+                let cursor = m.heads[bucket(xx, yy, tier)]
+                while cursor > 0 {
+                    let j = cursor - 1
+                    cursor = m.grains[j].next
+                    if m.grains[j].tier != tier || (tier == p.tier && j <= i) { continue }
+                    let q = m.grains[j]
+                    let dx = p.x - q.x
+                    let dy = p.y - q.y
+                    let h = 1.6 * (p.r + q.r)
+                    let d2 = dx * dx + dy * dy
+                    if d2 >= h * h || floor_cell(q.x * factor) != xx || floor_cell(q.y * factor) != yy { continue }
+                    let d = std.f64.sqrt(d2)
+                    let w = 1.0 - d / h
+                    m.grains[i].density += w * w * w
+                    m.grains[j].density += w * w * w
+                    if m.links.len() >= 500000 { continue }
+                    m.links.push(Touch { i: i, j: j, d: d, weight: w })
+                }
+            }
+        }
+    }
+    for k in 0..m.links.len() {
+        let e = m.links[k]
+        let p = m.grains[e.i]
+        let q = m.grains[e.j]
+        let nx = if e.d > 0.0000001 { (p.x - q.x) / e.d } else { 1.0 }
+        let ny = if e.d > 0.0000001 { (p.y - q.y) / e.d } else { 0.0 }
+        let dvx = q.u - p.u
+        let dvy = q.v - p.v
+        let normal = nx * dvx + ny * dvy
+        let r = p.r + q.r
+        let overlap = std.num.max(0.0, r - e.d)
+        let w = e.weight
+        let compression = std.num.max(0.0, p.density + q.density - 2.15)
+        let pressure = 0.024 * r * compression * w * w
+        let surface = 0.0015 * r * w * (1.0 - w)
+        let contact = if overlap > 0.0 { 0.14 * overlap + 0.24 * std.num.max(normal, 0.0) } else { 0.0 }
+        let viscosity = 0.045 * w * w + (if overlap > 0.0 { 0.025 } else { 0.0 })
+        let impulse = (pressure + contact - surface) / (p.density * q.density)
+        let u = (nx * impulse + viscosity * dvx) / (p.inv + q.inv)
+        let v = (ny * impulse + viscosity * dvy) / (p.inv + q.inv)
+        m.grains[e.i].du += p.inv * u
+        m.grains[e.i].dv += p.inv * v
+        m.grains[e.j].du -= q.inv * u
+        m.grains[e.j].dv -= q.inv * v
+    }
+}
+
+priv fn apply_grains(m: Medium, mut s: FastSim, f: Frame, offset: u64) {
+    for i in 0..s.n {
+        let g = m.grains[offset + i]
+        s.vxs[i] += (g.du * f.co + g.dv * f.sn) / f.size
+        s.vys[i] += (g.dv * f.co - g.du * f.sn) / f.size
+    }
+    if f.b == 4 { scatter(mut s) }
+}
+
+test "world contacts match all pairs across tiers and negative boundaries" {
+    let m = medium()
+    let s = seeded(32, 3.0, 7)
+    for i in 0..s.n { s.life[i].shell = 0.19 + 0.065 * (i % 9).to_f64() }
+    for b in 0..7 {
+        let f = Frame { b: b, x: -0.75, y: 0.1, size: if b == 0 { 1.0 } else { span_of(b) }, co: 0.0, sn: 1.0 }
+        collect_grains(mut m, s, f)
+    }
+    solve_medium(mut m)
+    let pairs: u64 = 0
+    let u = 0.0
+    let v = 0.0
+    for i in 0..m.grains.len() {
+        let p = m.grains[i]
+        u += p.du / p.inv
+        v += p.dv / p.inv
+        for j in (i + 1)..m.grains.len() {
+            let q = m.grains[j]
+            let x = p.x - q.x
+            let y = p.y - q.y
+            let h = 1.6 * (p.r + q.r)
+            if x * x + y * y < h * h { pairs += 1 }
+        }
+    }
+    assert pairs > 100
+    assert pairs == m.links.len()
+    assert std.f64.abs(u) < 0.00000001
+    assert std.f64.abs(v) < 0.00000001
+}
+
+test "coincident rings in different regions exchange opposite impulses" {
+    let m = medium()
+    let s = seeded(1, 1.0, 10)
+    s.xs[0] = 0.0
+    s.ys[0] = 0.0
+    s.life[0].shell = 0.3
+    collect_grains(mut m, s, home_frame())
+    collect_grains(mut m, s, Frame { b: 5, x: 0.0, y: 0.0, size: 2.0, co: 1.0, sn: 0.0 })
+    solve_medium(mut m)
+    assert m.links.len() == 1
+    assert m.grains[0].du > 0.0
+    assert m.grains[1].du < 0.0
+    assert m.grains[0].density > 1.0
+}

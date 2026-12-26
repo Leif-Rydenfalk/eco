@@ -2,5 +2,10 @@ Package {
     name: "eco"
     version: "0.1.0"
     entry: "eco.main"
-    deps: [Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }]
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "coldblood", source: .Git { url: "https://github.com/Leif-Rydenfalk/coldblood.git", rev: "59bce19335320d301fbf70dddce2acd8ce31e577" }, allow_ffi: true }
+        Dep { name: "cold_rings", source: .Git { url: "https://github.com/Leif-Rydenfalk/cold-rings.git", rev: "6f636c1e98e32d23cd5818ac6486959833bcd344" } }
+        Dep { name: "cold_physics", source: .Git { url: "https://github.com/Leif-Rydenfalk/cold-physics.git", rev: "83bb5584482b33ce8e05ccb8ff84efcafe27d669" } }
+    ]
 }

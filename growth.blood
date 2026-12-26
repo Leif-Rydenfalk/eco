@@ -4,6 +4,7 @@ namespace eco
 
 @derive(Copy)
 priv struct Group {
+    identity: u64
     inner: u64
     wide: bool
     spatial: bool
@@ -27,6 +28,8 @@ priv struct Member {
 }
 
 priv struct Colony {
+    streaming: bool
+    serial: u64
     saved: u64
     layers: Vec<Layer>
     epoch: u64
@@ -49,12 +52,12 @@ priv struct Colony {
 }
 
 priv fn unit(due: u64) -> Group {
-    Group { inner: 4, wide: false, spatial: false, places: 0, mass: 1.0, start: 0, count: 0, depth: 0, due: due }
+    Group { identity: 0, inner: 4, wide: false, spatial: false, places: 0, mass: 1.0, start: 0, count: 0, depth: 0, due: due }
 }
 
 priv fn colony() -> Colony {
     Colony {
-        tour: false, band: 4, saved: 0, layers: [], epoch: 0, joins: 0, groups: Vec.filled<Group>(PARTICLES, unit(0)), archive: []
+        streaming: false, serial: 0, tour: false, band: 4, saved: 0, layers: [], epoch: 0, joins: 0, groups: Vec.filled<Group>(PARTICLES, unit(0)), archive: []
         level: 0, zoom: 88.0, cx: 0.0, cy: 0.0, mx: 0.0, my: 0.0
         held: false, pan: false, auto_fit: true, decades: 0, population: 3.0
     }
@@ -166,6 +169,7 @@ priv fn pack(mut s: FastSim, mut a: Colony, widen: bool) {
                 a.archive[j].u = a.archive[j].u * scale - m.u
                 a.archive[j].v = a.archive[j].v * scale - m.v
             }
+            m.group.identity = 0
             m.group.inner = 4
             m.group.wide = false
             m.group.spatial = true
@@ -271,6 +275,7 @@ priv fn divide(mut s: FastSim, mut a: Colony, i: u64) {
     let x = std.f64.cos(theta)
     let y = std.f64.sin(theta)
     let child = member(s, a, i)
+    child.group.identity = 0
     child.life = newborn(k, l.strain)
     child.life.generation = l.generation + 1
     child.life.family = l.family
@@ -425,7 +430,7 @@ priv fn grow_bench(steps: u64, seed: u64, power: u64, band: u64) -> u8 needs { s
 priv fn gesture(mut s: FastSim, mut a: Colony, ev: ui.engine.HostEvent) -> bool {
     if ev.kind == ui.engine.EV_UP || ev.kind == ui.engine.EV_BLUR {
         let moved = a.pan && ev.kind == ui.engine.EV_UP
-        if moved && a.band == 4 {
+        if moved && a.band == 4 && (!a.streaming || a.layers.len() > 0) {
             for i in 0..s.n {
                 if a.groups[i].spatial {
                     refine(mut s, mut a, false)
@@ -455,7 +460,8 @@ priv fn gesture(mut s: FastSim, mut a: Colony, ev: ui.engine.HostEvent) -> bool 
         return a.pan || a.held
     }
     if ev.kind == ui.engine.EV_SCROLL && std.f64.abs(a.mx) < 920.0 && std.f64.abs(a.my) < 560.0 {
-        zoom_at(mut s, mut a, 1.0 + std.num.clamp(ev.b.to_f64() / 3200.0, -0.18, 0.22))
+        let factor = 1.0 + std.num.clamp(ev.b.to_f64() / 3200.0, -0.18, 0.22)
+        if !a.streaming || a.layers.len() > 0 { zoom_at(mut s, mut a, factor) } else { travel(mut a, factor) }
         return true
     }
     false

@@ -9,6 +9,28 @@ Lock {
       path: "pkg/abi"
     }
     LockedDep {
+      name: "cold_physics"
+      url: "https://github.com/Leif-Rydenfalk/cold-physics.git"
+      version: "0.1.0"
+      commit: "83bb5584482b33ce8e05ccb8ff84efcafe27d669"
+      hash: "blake3:ed9fe50d6b72392f98b1b456af8207e30d9aa0365adbfaa1d398a668b29c3846"
+    }
+    LockedDep {
+      name: "cold_rings"
+      url: "https://github.com/Leif-Rydenfalk/cold-rings.git"
+      version: "0.1.0"
+      commit: "6f636c1e98e32d23cd5818ac6486959833bcd344"
+      hash: "blake3:a24595ed89240b136d802aadf086526ff24eff1779db8b421a5e76d9d5227550"
+    }
+    LockedDep {
+      name: "coldblood"
+      url: "https://github.com/Leif-Rydenfalk/coldblood.git"
+      version: "0.1.0"
+      commit: "59bce19335320d301fbf70dddce2acd8ce31e577"
+      hash: "blake3:930b388186b7a27cbd9bbb7960ddea0d876ab9940c9d9b0dab75e9b69afe5591"
+      allow_ffi: true
+    }
+    LockedDep {
       name: "ui"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"

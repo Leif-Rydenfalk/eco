@@ -1,0 +1,456 @@
+// foreman/win-8582 · All distances are expressed in founder space.
+// The atlas holds live local solvers and a shared two-way velocity field.
+namespace eco
+
+@derive(Copy)
+priv struct Frame {
+    b: u64, x: f64, y: f64, size: f64, co: f64, sn: f64
+}
+
+priv struct Region {
+    domain: u64, rank: f64, active: bool, credit: f64
+    sim: FastSim
+    frame: Frame
+    tx: i64, ty: i64, seen: u64
+}
+
+priv struct Atlas {
+    regions: Vec<Region>
+    history: Vec<Memory>, write_index: u64
+    last_x: f64, last_y: f64, last_zoom: f64, last_domain: u64, last_budget: u64
+    domains: Vec<Habitat>
+    here: u64, home: u64, budget: u64, elapsed: f64, phase: f64
+    fluid: Medium
+    seed: u64, tick: u64, pass: u64, meals: u64, arrivals: u64
+}
+
+priv fn span_of(b: u64) -> f64 { (1u64 << b).to_f64() / 16.0 }
+
+priv fn place(b: u64, tx: i64, ty: i64, seed: u64) -> Region {
+    let h = (cell_key(tx, ty) ^ seed ^ b.wrapping_mul(MIX)).wrapping_mul(MIX)
+    let k = (h ^ (h >> 29)).wrapping_mul(MIX) % 8388608000
+    let size = 1.0
+    let angle = (k % 6283).to_f64() * 0.001
+    let x = tx.to_f64() * 44.0 + ((k / 91) % 150).to_f64() * 0.1 - 7.5
+    let y = ty.to_f64() * 32.0 + ((k / 193) % 120).to_f64() * 0.1 - 6.0
+    if tx == 0 && ty == 0 {
+        x = 0.0
+        y = 0.0
+        if b == 9 { angle = 0.0 }
+    }
+    let frame = Frame { b: b, x: x * size, y: y * size, size: size, co: std.f64.cos(angle), sn: std.f64.sin(angle) }
+    let n = count_for(b)
+    if b == 4 { n -= k % 60 }
+    if b == 6 { n -= 16 * (k % 8) }
+    if b == 5 { n -= 16 * (k % 5) }
+    let s = seeded(n, 10.0, k)
+    s.open_space = true
+    if b != 4 { pattern(mut s, b) } else { seed_tissue(mut s, k) }
+    Region { domain: 0, active: false, credit: 0.0, rank: 0.0, sim: move s, frame: frame, tx: tx, ty: ty, seen: 0 }
+}
+
+priv fn atlas(seed: u64) -> Atlas {
+    let domains: Vec<Habitat> = []
+    domains.push(habitat(seed, 12, 6371000.0 / 1.2, 0, 0, 0, 0, 1.2))
+    Atlas { regions: [], history: [], write_index: 0, last_x: 0.0, last_y: 0.0, last_zoom: 0.0, last_domain: 0, last_budget: 0, domains: move domains, here: 0, home: 999999999, budget: 4800, elapsed: 0.0, phase: 0.0
+        fluid: medium(), seed: seed, tick: 0, pass: 0, meals: 0, arrivals: 0 }
+}
+
+priv fn pinned(w: Atlas, i: u64) -> bool {
+    let k = w.here
+    while k > 0 {
+        let h = w.domains[k]
+        if h.parent == w.regions[i].domain && h.tx == w.regions[i].tx && h.ty == w.regions[i].ty { return true }
+        k = h.parent
+    }
+    false
+}
+
+priv fn visit(mut w: Atlas, b: u64, x: i64, y: i64) {
+    if w.here == w.home && x == 0 && y == 0 { return }
+    let oldest = w.pass
+    let slot = w.regions.len()
+    for i in 0..w.regions.len() {
+        if w.regions[i].domain == w.here && w.regions[i].tx == x && w.regions[i].ty == y {
+            w.regions[i].seen = w.pass
+            return
+        }
+        if w.regions.len() >= 144 && w.regions[i].seen < oldest && !pinned(w, i) {
+            oldest = w.regions[i].seen
+            slot = i
+        }
+    }
+    let p = place(b, x, y, w.domains[w.here].key)
+    p.domain = w.here
+    let h = w.domains[w.here]
+    if h.layer >= 4 && h.layer <= 7 {
+        // Child tissue inherits the enclosing part's strain. Plant tissue
+        // is rooted and photosynthetic, animal tissue remains motile.
+        for j in 0..p.sim.n {
+            p.sim.life[j].strain = h.strain ^ (p.sim.life[j].strain & 15)
+            if h.material == PLANT && j % 4 != 0 { p.sim.kinds[j] = PLANT }
+            if h.layer == 7 && h.material == HUNTER && j % 16 == 0 { p.sim.kinds[j] = HUNTER }
+        }
+        if h.material == PLANT { p.sim.rules.sunlight *= 1.5 }
+    }
+    p.seen = w.pass
+    recall(w, mut p)
+    if w.regions.len() < 144 { w.regions.push(move p) }
+    else if slot < w.regions.len() {
+        if w.regions[slot].sim.tick > 0 { remember(mut w, slot) }
+        w.regions[slot] = move p
+    }
+}
+
+// Prioritize complete bodies nearest the focus. Hysteresis in the frame
+// controller keeps a transient slow frame from reshuffling the habitat.
+priv fn stream(mut w: Atlas, a: Colony) {
+    if a.cx == w.last_x && a.cy == w.last_y && a.zoom == w.last_zoom && w.here == w.last_domain && w.budget == w.last_budget { return }
+    w.last_x = a.cx
+    w.last_y = a.cy
+    w.last_zoom = a.zoom
+    w.last_domain = w.here
+    w.last_budget = w.budget
+    w.pass += 1
+    let b = current_band(w)
+    let dx = 920.0 / a.zoom + 27.0
+    let dy = 560.0 / a.zoom + 27.0
+    let left = floor_cell((a.cx - dx) / 44.0) + 1
+    let top = floor_cell((a.cy - dy) / 32.0) + 1
+    for j in 0..(floor_cell((a.cy + dy) / 32.0) - top + 1).to_u64() {
+        for i in 0..(floor_cell((a.cx + dx) / 44.0) - left + 1).to_u64() {
+            visit(mut w, b, left + i.to_i64(), top + j.to_i64())
+        }
+    }
+    for i in 0..w.regions.len() {
+        w.regions[i].active = false
+        let f = w.regions[i].frame
+        let x = (f.x - a.cx) * a.zoom / 920.0
+        let y = (f.y - a.cy) * a.zoom / 560.0
+        w.regions[i].rank = std.num.max(std.f64.abs(x), std.f64.abs(y)) + 0.05 * (x * x + y * y)
+    }
+    let total: u64 = 0
+    while total < w.budget {
+        let best = 1.0e80
+        let index = w.regions.len()
+        for i in 0..w.regions.len() {
+            if w.regions[i].seen == w.pass && !w.regions[i].active && w.regions[i].rank < best {
+                best = w.regions[i].rank
+                index = i
+            }
+        }
+        if index == w.regions.len() { break }
+        w.regions[index].active = true
+        total += w.regions[index].sim.n
+    }
+}
+
+priv fn home_frame() -> Frame { Frame { b: 4, x: 0.0, y: 0.0, size: 1.0, co: 1.0, sn: 0.0 } }
+
+priv fn thermal(mut w: Atlas, i: u64) {
+    let f = w.regions[i].frame
+    if f.b == 4 {
+        fast_step(mut w.regions[i].sim)
+    } else {
+        let meals = w.regions[i].sim.meals
+        let visits = w.regions[i].sim.births
+        scale_step(mut w.regions[i].sim, f.b)
+        if f.b == 6 { w.meals += w.regions[i].sim.meals - meals }
+        if f.b == 7 || f.b == 8 { w.arrivals += w.regions[i].sim.births - visits }
+    }
+}
+
+priv fn advance_atlas(mut w: Atlas, mut s: FastSim, mut a: Colony) {
+    if a.layers.len() > 0 {
+        w.tick += 1
+        grow(mut s, mut a)
+        return
+    }
+    gather_world(mut w, s)
+    solve_medium(mut w.fluid)
+    apply_world(mut w, mut s, mut a)
+}
+
+priv fn gather_world(mut w: Atlas, s: FastSim) {
+    w.tick += 1
+    let here = w.here
+    w.fluid.grains.clear()
+    w.fluid.occupied = 0
+    w.fluid.highest = 0
+    if here == w.home { collect_grains(mut w.fluid, s, home_frame()) }
+    for i in 0..w.regions.len() {
+        if !w.regions[i].active { continue }
+        let f = w.regions[i].frame
+        collect_grains(mut w.fluid, w.regions[i].sim, f)
+    }
+}
+
+priv fn apply_world(mut w: Atlas, mut s: FastSim, mut a: Colony) {
+    let here = w.here
+    let dt = clock_rate(w.domains[here].meters, std.num.min(10.0, a.zoom)) / 30.0
+    w.elapsed += dt
+    let offset: u64 = 0
+    if w.home < w.domains.len() && here != w.home && w.domains[here].layer > 6 && w.tick % 8 == 0 {
+        let x = a.cx
+        let y = a.cy
+        let z = a.zoom
+        a.cx = w.domains[w.home].cx
+        a.cy = w.domains[w.home].cy
+        a.zoom = w.domains[w.home].zoom
+        grow(mut s, mut a)
+        w.domains[w.home].cx = a.cx
+        w.domains[w.home].cy = a.cy
+        w.domains[w.home].zoom = a.zoom
+        a.cx = x
+        a.cy = y
+        a.zoom = z
+    }
+    if here == w.home {
+        offset = s.n
+        apply_grains(w.fluid, mut s, home_frame(), 0)
+        grow(mut s, mut a)
+    }
+    for i in 0..w.regions.len() {
+        let f = w.regions[i].frame
+        if !w.regions[i].active {
+            let d = w.regions[i].domain
+            let rate = clock_rate(w.domains[d].meters, 10.0)
+            w.regions[i].credit += 30.0 * dt / rate
+            if (i + w.tick) % 24 == 0 && w.regions[i].credit >= 1.0 {
+                w.regions[i].credit = 0.0
+                thermal(mut w, i)
+            }
+            continue
+        }
+        apply_grains(w.fluid, mut w.regions[i].sim, f, offset)
+        offset += w.regions[i].sim.n
+        thermal(mut w, i)
+    }
+    feedback(mut w, mut s, a)
+}
+
+priv fn disturb(mut s: FastSim, f: Frame, a: Colony, stir: bool) {
+    let px = a.zoom * f.size
+    let x = (a.cx - f.x) / f.size + (if stir { 0.0 } else { a.mx / px })
+    let y = (a.cy - f.y) / f.size + (if stir { 0.0 } else { a.my / px })
+    for i in 0..s.n {
+        let dx = x * f.co + y * f.sn - s.xs[i]
+        let dy = y * f.co - x * f.sn - s.ys[i]
+        let d = (dx * dx + dy * dy) * px * px
+        if d > 60000.0 { continue }
+        let gain = 0.002 * px * (1.0 - d / 60000.0)
+        s.vxs[i] += gain * (if stir { -dy } else { dx })
+        s.vys[i] += gain * (if stir { dx } else { dy })
+    }
+}
+
+priv fn landscape(w: Atlas, s: FastSim, a: Colony, mut c: Canvas, grid: bool) -> u64 {
+    if a.layers.len() > 0 {
+        project(s, mut c, grid, a.zoom, a.cx, a.cy)
+        return s.n
+    }
+    let visible: u64 = 0
+    if w.here == w.home {
+        project(s, mut c, grid, a.zoom, a.cx, a.cy)
+        for i in 0..s.n {
+            if std.f64.abs(s.xs[i] - a.cx) * a.zoom < 920.0 && std.f64.abs(s.ys[i] - a.cy) * a.zoom < 560.0 { visible += 1 }
+        }
+    } else { erase(mut c) }
+    for k in 0..w.regions.len() {
+        let f = w.regions[k].frame
+        if !w.regions[k].active { continue }
+        visible += paint_region(w.regions[k].sim, f, a, mut c, grid, w.phase)
+    }
+    visible + interiors(w, s, a, mut c)
+}
+
+priv fn paint_region(s: FastSim, f: Frame, a: Colony, mut c: Canvas, grid: bool, phase: f64) -> u64 {
+    let px = f.size * a.zoom
+    let ox = 920.5 + (f.x - a.cx) * a.zoom
+    let oy = 560.5 + (f.y - a.cy) * a.zoom
+    let visible: u64 = 0
+    for i in 0..s.n {
+        let x0 = s.xs[i] + phase * s.vxs[i]
+        let y0 = s.ys[i] + phase * s.vys[i]
+        let x = (ox + px * (x0 * f.co - y0 * f.sn)).to_i64()
+        let y = (oy + px * (x0 * f.sn + y0 * f.co)).to_i64()
+        let size = if f.b == 4 { skin(s.kinds[i], s.life[i]) } else { s.life[i].shell }
+        let radius = std.num.clamp((px * size + 0.5).to_i64(), 2, 60)
+        if x < -radius || x >= 1840 + radius || y < -radius || y >= 1120 + radius { continue }
+        let color = c.palette[s.kinds[i]]
+        if px < 7.0 || px > 48.0 { color = (color >> 1) & 8355711 }
+
+        plot(mut c, radius.to_u64(), x, y, color)
+        visible += 1
+    }
+    if grid {
+        for j in 0..s.nodes.len() {
+            let n = s.nodes[j]
+            let x = (ox + px * s.hh * (n.x.to_f64() * f.co - n.y.to_f64() * f.sn)).to_i64()
+            let y = (oy + px * s.hh * (n.x.to_f64() * f.sn + n.y.to_f64() * f.co)).to_i64()
+            plot(mut c, 2, x, y, if n.mass > 4.0 { 0xff7048 } else { 0xffffff })
+        }
+    }
+    visible
+}
+
+priv fn start_atlas(mut w: Atlas, mut s: FastSim, mut a: Colony, b: u64, power: u64) {
+    start_layer(mut w,mut s,mut a,initial_layer(b),power)
+}
+
+priv fn start_layer(mut w: Atlas, mut s: FastSim, mut a: Colony, layer: u64, power: u64) {
+    magnitude(mut s, mut a, power)
+    a.streaming = true
+    a.auto_fit = false
+    load_camera(w, mut a)
+    stream(mut w, a)
+    while w.domains[w.here].layer > layer {
+        let before = w.here
+        descend_at(mut w, s, mut a, 0.0, 0.0)
+        if before == w.here { break }
+    }
+}
+
+priv fn atlas_bench(steps: u64, seed: u64, b: u64, cold: bool) -> u8 needs { coldblood.Gpu, std.sys.Stdio } fails { std.sys.IoError } {
+    let q = if cold { coldblood.Gpu.open(0) } else { 0 }
+    defer close_queue(q)
+    let gpu = device(q)
+    if cold && !prepare(mut gpu) { return 4 }
+    let w = atlas(seed)
+    let s = seeded(PARTICLES, BALL_R, seed)
+    let a = colony()
+    let c = canvas()
+    start_atlas(mut w, mut s, mut a, b, 0)
+    let visible: u64 = 0
+    c.cold = cold
+    let start = std.perf.now_ns()
+    for _i in 0..steps {
+        if !cold_step(mut gpu,mut w,mut s,mut a) { return 5 }
+        visible = landscape(w, s, a, mut c, false)
+        if cold && !cold_render(mut gpu,mut c) { return 6 }
+    }
+    let ms = (std.perf.now_ns() - start) / 1000000
+    let pairs = if cold { "unavailable" } else { "${w.fluid.links.len()}" }
+    std.sys.Stdio.write_out("atlas cold=$cold ms=$ms level=$b steps=$steps visible=$visible solved=${w.fluid.grains.len()} pairs=$pairs regions=${w.regions.len()} meals=${w.meals} arrivals=${w.arrivals} home=${s.n}\n")?
+    0
+}
+
+// Use actual post-present work time. Require sustained room before adding
+// another complete region, and release distant detail first under pressure.
+priv fn adjust_detail(mut w: Atlas, work_ns: u64, frames: u64, late: u64) {
+    if frames < 12 { return }
+    let mean = work_ns / frames
+    if late * 12 >= frames || mean > 13100000 {
+        w.budget = std.num.max(1200, w.budget * 4 / 5)
+    } else if mean < 10500000 && late * 15 < frames {
+        w.budget = std.num.min(100000, w.budget + 400)
+    }
+}
+
+priv fn length_text(width: f64) -> str {
+    if width >= 1000.0 { return "${(width / 1000.0).to_u64()} km" }
+    if width >= 1.0 { return "${width.to_u64()} m" }
+    if width >= 0.001 { return "${(width * 1000.0).to_u64()} mm" }
+    if width >= 0.000001 { return "${(width * 1000000.0).to_u64()} um" }
+    "${(width * 1000000000.0).to_u64()} nm"
+}
+
+priv fn time_text(rate: f64) -> str {
+    if rate >= 1.0 { return "${rate.to_u64()} s/s" }
+    if rate >= 0.001 { return "${(rate * 1000.0).to_u64()} ms/s" }
+    "${(rate * 1000000.0).to_u64()} us/s"
+}
+
+priv fn seed_tissue(mut s: FastSim, k: u64) {
+    let phase = (k % 6283).to_f64() * 0.001
+    for i in 24..s.n {
+        let angle = GOLDEN * i.to_f64() + phase
+        let r = std.f64.sqrt(i.to_f64() / s.n.to_f64())
+        let x = 25.0 * r * std.f64.cos(angle)
+        let y = 12.0 * r * std.f64.sin(angle)
+        let band = 4.0 * std.f64.sin(0.21 * x + phase)
+        let jitter = 0.4 * std.f64.sin(angle * 147.0)
+        s.xs[i] = x + 1.8 * std.f64.sin(y * 0.4 + phase) + jitter
+        s.ys[i] = y + band + 1.6 * std.f64.sin(0.84 * y) + jitter
+        s.life[i].shell = 0.22 + 0.0011 * s.life[i].strain.to_f64()
+    }
+    scatter(mut s)
+}
+
+test "frame controller sheds detail under sustained pressure and recovers with headroom" {
+    let w = atlas(0)
+    let before = w.budget
+    adjust_detail(mut w, 600000000, 30, 20)
+    assert w.budget < before
+    let low = w.budget
+    adjust_detail(mut w, 150000000, 30, 0)
+    assert w.budget > low
+}
+
+// Retain recent displaced dynamics without keeping solver grids or pairs.
+@derive(Copy)
+priv struct Sample { x: f64, y: f64, u: f64, v: f64, kind: u64, life: Life }
+
+priv struct Memory {
+    domain: u64, tx: i64, ty: i64, tick: u64
+    samples: Vec<Sample>
+}
+
+priv fn remember(mut w: Atlas, i: u64) {
+    let n = w.regions[i].sim.n
+    let samples = Vec.with_capacity<Sample>(n)
+    for j in 0..n {
+        samples.push(Sample { x: w.regions[i].sim.xs[j], y: w.regions[i].sim.ys[j]
+            u: w.regions[i].sim.vxs[j], v: w.regions[i].sim.vys[j]
+            life: w.regions[i].sim.life[j], kind: w.regions[i].sim.kinds[j] })
+    }
+    let item = Memory { domain: w.regions[i].domain, tx: w.regions[i].tx, ty: w.regions[i].ty
+        tick: w.regions[i].sim.tick, samples: move samples }
+    if w.history.len() < 256 { w.history.push(move item) }
+    else {
+        w.history[w.write_index] = move item
+        w.write_index = (w.write_index + 1) % 256
+    }
+}
+
+priv fn recall(w: Atlas, mut p: Region) {
+    for k in 0..w.history.len() {
+        let i = (w.history.len() + w.write_index - 1 - k) % w.history.len()
+        if w.history[i].domain != p.domain || w.history[i].tx != p.tx || w.history[i].ty != p.ty { continue }
+        p.sim.tick = w.history[i].tick
+        for j in 0..p.sim.n {
+            let item = w.history[i].samples[j]
+            p.sim.xs[j] = item.x
+            p.sim.ys[j] = item.y
+            p.sim.vxs[j] = item.u
+            p.sim.vys[j] = item.v
+            p.sim.life[j] = item.life
+            p.sim.kinds[j] = item.kind
+        }
+        scatter(mut p.sim)
+        return
+    }
+}
+
+test "distant travel preserves modified matter beyond the resident grid cache" {
+    let w = atlas(7)
+    w.pass = 1
+    visit(mut w, 9, -50, 60)
+    w.regions[0].sim.xs[0] = 3.75
+    w.regions[0].sim.tick = 50
+    for i in 0..154 {
+        w.pass += 1
+        visit(mut w, 9, i.to_i64(), 0)
+    }
+    assert w.regions.len() == 144
+    assert w.history.len() > 0
+    w.pass += 1
+    visit(mut w, 9, -50, 60)
+    let found = false
+    for i in 0..w.regions.len() {
+        if w.regions[i].tx == -50 && w.regions[i].ty == 60 {
+            found = w.regions[i].sim.tick == 50 && w.regions[i].sim.xs[0] == 3.75
+        }
+    }
+    assert found
+}

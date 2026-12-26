@@ -66,6 +66,7 @@ priv fn collide(mut s: FastSim, mut a: Colony) {
         let ra = skin(left.kind, left.life)
         let rb = skin(right.kind, right.life)
         m.life.shell = std.num.min(0.36, std.f64.sqrt(ra * ra + rb * rb))
+        m.group.identity = 0
         m.group.mass = total
         m.group.places = 0
         m.group.spatial = false

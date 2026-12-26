@@ -18,13 +18,46 @@ blood build eco.main --release -o eco
 ./eco --dense --seed 300
 ```
 
+## Cold Blood
+
+The native build links OpenCL, including when running the default CPU path.
+On Linux the OpenCL headers and loader are required alongside the UI dependencies.
+The GPU path was tested on Apple M1. Add `--cold` to select an OpenCL GPU.
+
+```sh
+./eco --cold --level 6
+./eco --bench --atlas --cold --level 6 --steps 100
+./eco --bench --atlas --level 6 --steps 100
+```
+
+[Cold Blood](https://github.com/Leif-Rydenfalk/coldblood) runs the shared
+[SPH and contact solve](https://github.com/Leif-Rydenfalk/cold-physics)
+and [ring rasterization](https://github.com/Leif-Rydenfalk/cold-rings).
+The host handles world streaming, organism behavior, integration, the dense
+dish solver and isolated group inspection. Particle responses and the RGBA
+image return to the CPU each frame. The first window image uses the CPU.
+
+The GPU path exits on initialization, solve or rasterization failure (codes
+4, 5 and 6). It reserves 131072 particles and ring commands per batch. The CPU
+atlas stores up to 500000 contact pairs per tick. Further pairs contribute to
+density only. The GPU does not produce a CPU pair list. Both methods can slow
+down with concentrated clusters. The headless benchmark measures simulation
+and rasterization together, excluding queue setup and window presentation.
+
 ## Grow
 
-Launch without flags for three founding cells. The camera follows their
-expansion. Drag to pull nearby bodies, right-drag to pan and scroll to zoom
-around the pointer. **Fit** recenters the colony and resumes tracking.
-**Dish** switches to the fixed-size experiment. **Grow** returns to a new
-colony. Switching modes restarts the simulation.
+Launch without flags for three founding cells in a field of surrounding
+colonies. Drag to pull nearby bodies, right-drag to pan and scroll to zoom
+around the pointer. **Fit** recenters the current view. **Dish** switches to
+the fixed-size experiment. **Grow** returns to the hierarchy. Switching
+modes restarts the simulation.
+
+The display reports visible rings, frames per second, the estimated width
+of the viewport and simulated time per second. The clock uses a square-root
+length rule. Narrowing the field slows world time. This is a choice for
+exploration, not a physical law for entropy. A 60 FPS frame controller
+measures the cost through presentation and varies the number of nearby
+regions resolved in detail. It cannot guarantee a particular rate.
 
 The **Start** button cycles through a quadrillion (10^15), a septillion
 (10^24), a googol (10^100) and three founders. Each starts a new world.
@@ -32,17 +65,26 @@ The corresponding launch flags are `--quadrillion`, `--septillion` and
 `--googol`. Large worlds start with 1,000 active groups. Counts are
 represented populations. The screen reports the current view.
 
-Scroll into a group or use **Dive** to enter the nearest visible group
-to the center. **Back** returns to the previous view. Outer siblings
-pause during a dive and the parent receives the updated population,
-energy and gut on return. Unexplored groups generate up to 100 children
-per level. The navigation stack holds up to 80,000 suspended members.
-A fresh googol takes 49 dives to reach single units along a pristine path.
+Scroll in over a ring to inspect its interior, or use **Dive** on the
+nearest structure. **Back** restores the enclosing camera. The two
+numbered level buttons also travel inward and outward. A region inherits
+a seed, role and strain from its enclosing particle. Descendants feed
+pressure and motion back into that particle. The parent stays in its own
+coordinate system. For example, a fish is part of a habitat carried by
+a planet, so the planet's orbit is outside the fish view.
 
-The open plane has no radial wall. Ending a pan in empty space discovers
-another three-cell pocket with coordinate-dependent strains. These pockets
-join the simulation when discovered. The engine does not precompute an
-infinite background.
+In the founding colony **Dive** first inspects a merged or weighted group
+if available. This separate inspection stack suspends its outer siblings.
+The parent receives updated population, energy and gut on return. Unexplored
+groups generate up to 100 children per level. Up to 80,000 suspended members
+can be retained. A fresh googol takes 49 dives along a pristine path.
+
+Signed region coordinates allow exploration in any direction. The focus
+and its ancestors have priority. Up to 144 resident regions share the
+simulation, with a reduced update rate outside the focus. A further 256
+recent snapshots hold particle state without the scratch grids. Older
+regions regenerate from their addresses. Travel history lives in memory
+for the current run. Coordinates have finite precision.
 
 Every division adds a ring or a copy of the active group. A basal supply
 allows continued growth, and digestion shortens the division interval.
@@ -54,11 +96,11 @@ limit can defer a contact. The new ring combines
 their areas up to a radius of 0.36. Separating daughters, organs, prey and
 dead matter follow their own rules. The ecology also reuses food slots for specialized organs.
 
-Zooming out or reaching the 10,000-body working budget combines spatial
-neighbors. Children follow their parent's bin where possible. Each group
+Reaching the 10,000-body working budget of the founding colony combines
+spatial neighbors. Children follow their parent's bin where possible. Each group
 moves as one ring with a mass-weighted center, velocity, energy and gut.
 A representative child provides its role and strain. The grid treats
-each active body as one sample. Zooming in restores local offsets and
+each active body as one sample. Inspecting a group restores local offsets and
 relative velocities around the moving parent. The camera can also pack
 distant groups to make room near the pointer.
 
@@ -174,32 +216,30 @@ available separately via `blood run eco.basin.main`.
 
 ## Numbered simulation levels
 
-In Grow, **−** and **+** start a new world at the adjacent level. The
-number is an abstraction index. It does not specify a length in meters.
-Use **Dive** on a numbered example to follow one body to a finer level
-and **Back** to return. The three-founder world and the large population
-presets stay in the cell model during ordinary cell inspection.
-The preset ladder is an illustrative mapping. Each unexplored body in the numbered examples
-represents 100 subunits per remaining level. A fish does not have a
-biologically measured cell count here.
+The index in the window describes the current physical scale. The
+original command-line model IDs are retained for existing experiments.
+Some levels share local equations with different coefficients and scales.
 
-| Level | What moves | Model |
+| Display | Material or activity | Model ID |
 |---|---|---|
-| 0 | Atoms | Truncated, softened Lennard-Jones pair forces |
-| 1 | Molecules | Three-body clusters with two spring bonds and an angular distance constraint |
-| 2 | Metal lattice | Triangular elastic network with damped longitudinal waves |
-| 3 | DNA | Driven projection of two spring chains with paired sites |
-| 4 | Cells | Fluid transfers, contact, fusion, digestion and division |
-| 5 | Organisms | Propelled cores and pulsating membranes of linked rings |
-| 6 | Fish and plants | Steering, flexible spines, fins, feeding, rooted fronds and steady plant energy replenishment |
-| 7 | Humans | Pedestrian separation and routes to less congested gathering points |
-| 8 | Civilization | Five settlements, production, consumption and couriers carrying surplus to deficits |
-| 9 | Planets | A star and orbiting bodies with pairwise softened Newtonian gravity |
+| 0 | Atoms with softened Lennard-Jones forces | 0 |
+| 1 | Molecules with bond and angle constraints | 1 |
+| 2 | Elastic lattice with diagonal springs | 2 |
+| 3–4 | Projected paired chains at DNA and chromatin scales | 3 |
+| 5 | Organelles with linked membranes | 5 |
+| 6 | Cells with nutrients, digestion, fluid flow and division | 4 |
+| 7 | Tissue with motile cores and membranes | 5 |
+| 8 | Fish with articulated spines, feeding and rooted plants | 6 |
+| 9 | Pedestrians, gathering points and local habitats | 7 |
+| 10–11 | Towns and regions exchanging goods | 8 |
+| 12 | Planetary systems with softened Newtonian gravity | 9 |
 
-Run `./eco --level 6` for the aquarium or `./eco --bench --level 9 --steps 600`
-for orbital dynamics. The headless benchmark reports the longest measured
-solver step in microseconds. It excludes drawing, input and presentation.
-The models use dimensionless units. Physics is integrated locally at the
-active level. The material and orbital laws are simplified and the living
-and social behavior is procedural. These examples do not predict real
-chemistry, genetics, ecology, societies or astronomical systems.
+Run `./eco --level 6` for the aquarium. Use `./eco --bench --atlas --level 6 --steps 150`
+to include physics and rasterization without the window. The original
+`./eco --bench --level 9 --steps 600` isolates the orbital model.
+
+The simulation uses reduced models and nominal lengths in meters. A zoom
+transition samples a procedural interior, with a local origin anchored to
+a parent. Its contents are not an exhaustive decomposition of that
+particle's mass. The hierarchy is an illustration of changing scales.
+It does not predict real chemistry, genetics, ecology or planetary motion.
