@@ -48,8 +48,9 @@ Every division adds a ring or a copy of the active group. A basal supply
 allows continued growth, and digestion shortens the division interval.
 The first division starts after about two seconds at 30 steps per second.
 Later divisions usually take four to nine seconds. Compatible living cores
-attract as they approach. When their ring surfaces touch, the connected
-set becomes one moving body in that same step. The new ring combines
+attract as they approach. When the neighbor search detects touching surfaces, the connected
+set becomes one moving body in that same step. In crowded bins the sampling
+limit can defer a contact. The new ring combines
 their areas up to a radius of 0.36. Separating daughters, organs, prey and
 dead matter follow their own rules. The ecology also reuses food slots for specialized organs.
 
@@ -178,7 +179,7 @@ number is an abstraction index. It does not specify a length in meters.
 Use **Dive** on a numbered example to follow one body to a finer level
 and **Back** to return. The three-founder world and the large population
 presets stay in the cell model during ordinary cell inspection.
-The preset ladder is an illustrative mapping. Each unexplored body
+The preset ladder is an illustrative mapping. Each unexplored body in the numbered examples
 represents 100 subunits per remaining level. A fish does not have a
 biologically measured cell count here.
 
@@ -190,7 +191,7 @@ biologically measured cell count here.
 | 3 | DNA | Driven projection of two spring chains with paired sites |
 | 4 | Cells | Fluid transfers, contact, fusion, digestion and division |
 | 5 | Organisms | Propelled cores and pulsating membranes of linked rings |
-| 6 | Fish and plants | Steering, flexible spines, fins, feeding, rooted fronds and light-driven replenishment |
+| 6 | Fish and plants | Steering, flexible spines, fins, feeding, rooted fronds and steady plant energy replenishment |
 | 7 | Humans | Pedestrian separation and routes to less congested gathering points |
 | 8 | Civilization | Five settlements, production, consumption and couriers carrying surplus to deficits |
 | 9 | Planets | A star and orbiting bodies with pairwise softened Newtonian gravity |
