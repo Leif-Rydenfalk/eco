@@ -18,6 +18,43 @@ blood build eco.main --release -o eco
 ./eco --dense --seed 300
 ```
 
+## Grow
+
+Launch without flags for three founding cells. The camera follows their
+expansion. Drag to pull nearby bodies, right-drag to pan and scroll to zoom
+around the pointer. **Fit** recenters the colony and resumes tracking.
+**Dish** switches to the fixed-size experiment. **Grow** returns to a new
+colony. Switching modes restarts the simulation.
+
+The open plane has no radial wall. Ending a pan in empty space discovers
+another three-cell pocket with coordinate-dependent strains. These pockets
+join the simulation when discovered. The engine does not precompute an
+infinite background.
+
+Every division adds a ring or a copy of the active group. A basal supply
+allows continued growth, and digestion shortens the division interval.
+Attached parts stay near their core while unlinked neighbors resist
+crowding. The ecology also reuses food slots for specialized organs.
+
+Zooming out or reaching the 10,000-body working budget combines spatial
+neighbors. Children follow their parent's bin where possible. Each group
+moves as one ring with a mass-weighted center, velocity, energy and gut.
+A representative child provides its role and strain. The grid treats
+each active body as one sample. Zooming in restores local offsets and
+relative velocities around the moving parent. The camera can also pack
+distant groups to make room near the pointer.
+
+The population counts represented units, including nutrients and debris.
+Only the active rings solve contacts and metabolism. The archive retains
+up to 80,000 child records before discarding fine history. Older groups
+reconstruct statistically. Zoom changes simulation detail and can change
+subsequent evolution. Dense buckets sample up to twelve candidates per
+particle per neighbor bucket. Counts above exact floating-point precision
+are estimates. Extremely large simulations rescale the population in
+powers of ten. Coordinate precision and available memory are finite.
+
+## Controls
+
 **New world** changes the seed. **Flow** cycles the current and restarts the
 dish. **Reset** replays the displayed seed. **Stir** adds a local vortex.
 Pause and step to inspect a single update. Switch between 2,500 and 10,000
@@ -50,7 +87,7 @@ single-bit mutations. Strain influences body radius, thrust, armor,
 digestion, lifespan and the number of parts. Reproduction and survival
 determine which strains persist. The rules are artificial and deterministic.
 
-Particle slots carry unit mass and are recycled. A birth changes the role
+In Dish mode, particle slots carry unit mass and are recycled. A birth changes the role
 of an existing slot. Energy is a gameplay quantity with external inputs
 from light and replenishing nutrients. The system does not conserve energy.
 
@@ -62,7 +99,7 @@ The neighbor search enumerates half of a 3×3 cell neighborhood and computes
 a dimensionless poly6 density. Pair pressure, contact resistance, viscosity
 and cohesion act on pairs with equal and opposite impulses. Organ movement,
 feeding and the ambient current apply additional forces. This is a stylized,
-weakly compressible solver with a soft radial boundary.
+weakly compressible solver with a soft radial boundary in Dish mode.
 
 The headless API and the window share the same simulation step. With the
 eco package available, a Blood caller can use the following functions.
@@ -99,12 +136,14 @@ change it. See [the feature index](FEATURES.md) for mode numbers.
 ```sh
 blood check
 blood test
+blood test --engine vm -k colony
+./eco --bench --grow --steps 3350
 ./eco --bench --particles 10000 --steps 600 --seed 0
 ./eco --bench --particles 2500 --steps 3600 --seed 0
 ./eco --dense --selfie
 ```
 
-The benchmark times simulation updates, including behavior, excluding
+The fixed-size benchmark times simulation updates, including behavior, excluding
 initialization, final statistics and graphics. Speed is in world units per
 step multiplied by 1,000. Crowded pairs have separation below 0.3 grid
 spacings. Offspring counts animal births. Families count surviving animal

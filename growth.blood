@@ -1,0 +1,537 @@
+// foreman/win-8582 · Moving hierarchy. Coordinates are local to the active
+// octave. Children store residuals so a dragged parent carries its colony.
+namespace eco
+
+@derive(Copy)
+priv struct Group {
+    mass: f64
+    start: u64
+    count: u64
+    depth: u64
+    due: u64
+}
+
+@derive(Copy)
+priv struct Member {
+    group: Group
+    life: Life
+    kind: u64
+    x: f64
+    y: f64
+    u: f64
+    v: f64
+}
+
+priv struct Colony {
+    groups: Vec<Group>
+    archive: Vec<Member>
+    level: u64
+    zoom: f64
+    cx: f64
+    cy: f64
+    mx: f64
+    my: f64
+    held: bool
+    pan: bool
+    auto_fit: bool
+    decades: u64
+    population: f64
+}
+
+priv fn unit(due: u64) -> Group {
+    Group { mass: 1.0, start: 0, count: 0, depth: 0, due: due }
+}
+
+priv fn colony() -> Colony {
+    Colony {
+        groups: Vec.filled<Group>(PARTICLES, unit(0)), archive: []
+        level: 0, zoom: 88.0, cx: 0.0, cy: 0.0, mx: 0.0, my: 0.0
+        held: false, pan: false, auto_fit: true, decades: 0, population: 3.0
+    }
+}
+
+priv fn founders(mut s: FastSim, mut a: Colony) {
+    s.n = 3
+    s.hh = 1.0
+    s.vmax = 0.085
+    s.open_space = true
+    for i in 0..3 {
+        let t = i.to_f64() * 2.0943951 + 0.35
+        s.xs[i] = 1.22 * std.f64.cos(t)
+        s.ys[i] = 1.22 * std.f64.sin(t)
+        s.vxs[i] = s.xs[i] * 0.005
+        s.vys[i] = s.ys[i] * 0.005
+        s.life[i] = newborn(i, (s.seed + 67 * i + 37) % 256)
+        s.kinds[i] = if i == 0 { PLANT } else if i == 1 { GRAZER } else { HUNTER }
+        a.groups[i] = unit(41 + 13 * i)
+    }
+    scatter(mut s)
+}
+
+priv fn member(s: FastSim, a: Colony, i: u64) -> Member {
+    Member { group: a.groups[i], life: s.life[i], kind: s.kinds[i]
+        x: s.xs[i], y: s.ys[i], u: s.vxs[i], v: s.vys[i] }
+}
+
+priv fn install(mut s: FastSim, mut a: Colony, i: u64, m: Member) {
+    s.life[i] = m.life
+    s.kinds[i] = m.kind
+    s.xs[i] = m.x
+    s.ys[i] = m.y
+    s.vxs[i] = m.u
+    s.vys[i] = m.v
+    a.groups[i] = m.group
+}
+
+// Pack a sparse spatial bin into a moving centre of mass. Route attached
+// parts to their core's bin before collecting the child offsets.
+priv fn pack(mut s: FastSim, mut a: Colony, widen: bool) {
+    if a.archive.len() + s.n > 80000 {
+        a.archive.clear()
+        for i in 0..s.n { a.groups[i].count = 0 }
+    }
+    s.gen += 1
+    s.nodes.clear()
+    let width = if widen { 1.65 } else { 4.0 }
+    for i in 0..s.n {
+        s.ids[i] = s.n
+        let j = s.life[i].parent
+        let x = s.xs[j]
+        let y = s.ys[j]
+        let keep = !widen && std.f64.abs(x - a.cx) * a.zoom < 1000.0 && std.f64.abs(y - a.cy) * a.zoom < 640.0
+        let k = if keep { node_id(mut s, i.to_i64(), 9000000000000) } else { node_id(mut s, floor_cell(x / width + 0.5), floor_cell(y / width + 0.5)) }
+        s.next[i] = s.nodes[k].first
+        s.nodes[k].first = i
+    }
+    let out: Vec<Member> = []
+    let scale = if widen { 0.5 } else { 1.0 }
+    for b in 0..s.nodes.len() {
+        let i = s.nodes[b].first
+        let m = member(s, a, i)
+        let start = a.archive.len()
+        let mass = 0.0
+        let energy = 0.0
+        let gut = 0.0
+        let x = 0.0
+        let y = 0.0
+        let u = 0.0
+        let v = 0.0
+        let largest = 0.0
+        while i < s.n {
+            let child = member(s, a, i)
+            let w = child.group.mass
+            if w > largest || (w == largest && child.life.organ == CORE) {
+                m = child
+                largest = w
+            }
+            mass += w
+            x += w * child.x
+            y += w * child.y
+            u += w * child.u
+            v += w * child.v
+            energy += w * child.life.energy
+            gut += w * child.life.gut
+            s.ids[i] = out.len()
+            s.ids[s.n + i] = a.archive.len()
+            if s.next[i] < s.n || a.archive.len() > start { a.archive.push(child) }
+            i = s.next[i]
+        }
+        m.x = x / mass * scale
+        m.y = y / mass * scale
+        m.u = u / mass * scale
+        m.v = v / mass * scale
+        let end = a.archive.len()
+        if end > start {
+            for j in start..end {
+                let p = a.archive[j].life.parent
+                let local = s.ids[s.n + p]
+                if s.ids[p] == out.len() && local >= start && local < end {
+                    a.archive[j].life.parent = local - start
+                } else {
+                    a.archive[j].life.parent = j - start
+                    a.archive[j].life.organ = CORE
+                }
+                a.archive[j].x = a.archive[j].x * scale - m.x
+                a.archive[j].y = a.archive[j].y * scale - m.y
+                a.archive[j].u = a.archive[j].u * scale - m.u
+                a.archive[j].v = a.archive[j].v * scale - m.v
+            }
+            m.group.start = start
+            m.group.count = end - start
+            m.group.depth = a.level + (if widen { 1 } else { 0 })
+            m.group.mass = mass
+            m.life.energy = energy / mass
+            m.life.gut = gut / mass
+            m.life.organ = CORE
+            m.life.parent = s.nodes[b].first
+        }
+        out.push(m)
+    }
+    for i in 0..out.len() {
+        let m = out[i]
+        m.life.parent = s.ids[m.life.parent]
+        install(mut s, mut a, i, m)
+    }
+    s.n = out.len()
+    if widen {
+        a.level += 1
+        a.cx *= 0.5
+        a.cy *= 0.5
+        a.zoom *= 2.0
+    }
+    scatter(mut s)
+}
+
+priv fn unfold(mut s: FastSim, mut a: Colony) {
+    refine(mut s, mut a, true)
+}
+
+priv fn refine(mut s: FastSim, mut a: Colony, descend: bool) {
+    if descend && a.level > 0 {
+        a.level -= 1
+        a.zoom *= 0.5
+        a.cx *= 2.0
+        a.cy *= 2.0
+        for i in 0..s.n {
+            s.xs[i] *= 2.0
+            s.ys[i] *= 2.0
+            s.vxs[i] *= 2.0
+            s.vys[i] *= 2.0
+        }
+    }
+    if s.n > 3000 { pack(mut s, mut a, false) }
+    let i: u64 = 0
+    while i < s.n {
+        let m = member(s, a, i)
+        let g = m.group
+        if g.mass <= 1.0 || (g.depth <= a.level && a.level > 0 && descend) || std.f64.abs(m.x - a.cx) * a.zoom > 1024.0 || std.f64.abs(m.y - a.cy) * a.zoom > 680.0 {
+            i += 1
+            continue
+        }
+        let count = if g.count == 0 { 2 } else { g.count }
+        if !descend && a.level > 0 && g.depth <= a.level && g.count == 0 {
+            i += 1
+            continue
+        }
+        if s.n + count - 1 > PARTICLES { break }
+        let base = s.n - 1
+        let scale: f64 = 1.0
+        let d = a.level
+        while d < g.depth { scale *= 2.0
+            d += 1 }
+        for j in 0..count {
+            let k = if j == 0 { i } else { base + j }
+            let child = m
+            if g.count > 0 {
+                child = a.archive[g.start + j]
+                let p = child.life.parent
+                child.life.parent = if p == 0 { i } else { base + p }
+                child.x = m.x + scale * child.x
+                child.y = m.y + scale * child.y
+                child.u = m.u + scale * child.u
+                child.v = m.v + scale * child.v
+            } else {
+                // Older levels retain a statistical description. Split the
+                // odd remainder exactly and offset around the barycentre.
+                let half = std.f64.floor(g.mass * 0.5)
+                let offset = if j == 0 { half / g.mass - 1.0 } else { half / g.mass }
+                child.group.mass = if j == 0 { half } else { g.mass - half }
+                child.group.depth = if g.depth > 0 { g.depth - 1 } else { 0 }
+                child.life.parent = k
+                child.x += offset * 0.72 * std.f64.cos(i.to_f64() * GOLDEN)
+                child.y += offset * 0.72 * std.f64.sin(i.to_f64() * GOLDEN)
+            }
+            child.group.due = std.num.max(child.group.due, s.tick + 1 + k % 60)
+            install(mut s, mut a, k, child)
+        }
+        s.n += count - 1
+    }
+    scatter(mut s)
+}
+
+priv fn divide(mut s: FastSim, mut a: Colony, i: u64) {
+    let k = s.n
+    let l = s.life[i]
+    let r = (i * 193 + s.tick * 31 + s.seed + k * 71) % 65521
+    let theta = GOLDEN * r.to_f64()
+    let x = std.f64.cos(theta)
+    let y = std.f64.sin(theta)
+    let child = member(s, a, i)
+    child.life = newborn(k, l.strain)
+    child.life.generation = l.generation + 1
+    child.life.family = l.family
+    if r % 9 == 0 {
+        child.life.strain = l.strain ^ (1 << (r % 8))
+        s.mutations += 1
+    }
+    if child.kind == FOOD || child.kind == DECAY || r % 12 == 0 {
+        child.kind = if r % 5 == 0 { HUNTER } else if r % 5 == 1 { GRAZER } else if r % 5 == 2 { SCAVENGER } else { PLANT }
+    } else if r % 7 == 0 && k > 8 { child.kind = FOOD }
+    if child.kind == PLANT && s.kinds[i] == PLANT && r % 3 != 0 {
+        child.life.parent = i
+        child.life.rest = 0.39
+    }
+    child.x += 0.39 * x
+    child.y += 0.39 * y
+    child.u += 0.031 * x
+    child.v += 0.031 * y
+    s.xs[i] -= 0.08 * x
+    s.ys[i] -= 0.08 * y
+    s.vxs[i] -= 0.015 * x
+    s.vys[i] -= 0.015 * y
+    s.life[i].energy = 0.44
+    let delay: u64 = if k < 100 { 49 } else { 82 }
+    // Digestion accelerates division. The open medium provides a slower
+    // basal growth path even to a lineage cut off from prey.
+    if l.digested > 0.12 {
+        delay -= 12
+        s.life[i].digested -= 0.12
+    }
+    a.groups[i].due = s.tick + delay + r % 39
+    child.group.due = s.tick + delay + (r * 7) % 49
+    install(mut s, mut a, k, child)
+    a.population += child.group.mass
+    s.n += 1
+    s.births += 1
+}
+
+priv fn grow(mut s: FastSim, mut a: Colony) {
+    // Keep weighted sums finite through long runs. Far beyond exact integer
+    // resolution, one statistical unit can stand for a power of ten.
+    if a.population > 1.0e100 {
+        a.decades += 60
+        a.archive.clear()
+        a.population = 0.0
+        for i in 0..s.n {
+            a.groups[i].count = 0
+            a.groups[i].mass = std.num.max(1.0, std.f64.floor(a.groups[i].mass * 1.0e-60))
+            a.population += a.groups[i].mass
+        }
+    }
+    if s.n >= PARTICLES {
+        if !a.auto_fit { pack(mut s, mut a, false) }
+        if s.n >= PARTICLES {
+            pack(mut s, mut a, true)
+            a.zoom *= 0.5
+        }
+    }
+    let old = s.n
+    let span = 4.8
+    for i in 0..old {
+        span = std.num.max(span, std.num.max(std.f64.abs(s.xs[i]) * 0.62, std.f64.abs(s.ys[i])))
+        if s.n < PARTICLES && a.groups[i].due <= s.tick && s.life[i].organ == CORE {
+            divide(mut s, mut a, i)
+        }
+    }
+    if a.auto_fit {
+        let target = 430.0 / span
+        a.zoom += (target - a.zoom) * 0.04
+    }
+    if old != s.n { scatter(mut s) }
+    fast_step(mut s)
+}
+
+priv fn zoom_at(mut s: FastSim, mut a: Colony, factor: f64) {
+    let before = a.zoom
+    a.auto_fit = false
+    a.zoom = std.num.clamp(a.zoom * factor, 0.5, 190.0)
+    a.cx += a.mx * (1.0 / before - 1.0 / a.zoom)
+    a.cy += a.my * (1.0 / before - 1.0 / a.zoom)
+    if a.zoom < 10.0 && s.n > 1 { pack(mut s, mut a, true) }
+    if factor > 1.0 && a.zoom > 22.0 && (a.level > 0 || a.population > s.n.to_f64()) { unfold(mut s, mut a) }
+}
+
+priv fn pull(mut s: FastSim, a: Colony) {
+    for i in 0..s.n {
+        let x = a.cx + a.mx / a.zoom - s.xs[i]
+        let y = a.cy + a.my / a.zoom - s.ys[i]
+        let d = (x * x + y * y) * a.zoom * a.zoom
+        if d < 40000.0 {
+            let gain = 0.04 * (1.0 - d / 40000.0)
+            s.vxs[i] += x * gain
+            s.vys[i] += y * gain
+        }
+    }
+    scatter(mut s)
+}
+
+priv fn estimate(mass: f64, decades: u64) -> (u64, u64) {
+    let n = mass
+    let e = decades
+    if n > 9007199254740991.0 {
+        while n >= 10000.0 {
+            n *= 0.1
+            e += 1
+        }
+    }
+    (n.to_u64(), e)
+}
+
+priv fn grow_bench(steps: u64, seed: u64) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let s = seeded(PARTICLES, BALL_R, seed)
+    let a = colony()
+    founders(mut s, mut a)
+    for _i in 0..steps { grow(mut s, mut a) }
+    neighbors(mut s)
+    let mass = 0.0
+    let close: u64 = 0
+    for i in 0..s.n { mass += a.groups[i].mass }
+    for k in 0..s.pairs.len() {
+        let p = s.pairs[k]
+        if p.q < 0.40 && s.life[p.i].parent != p.j && s.life[p.j].parent != p.i { close += 1 }
+    }
+    let (total, power) = estimate(mass, a.decades)
+    std.sys.Stdio.write_out("grow steps=$steps population=${total}e${power} active=${s.n} level=${a.level} close=$close fights=${s.fights} bonds=${s.bonds} meals=${s.meals} zoom=${a.zoom.to_u64()}\n")?
+    if std.f64.abs(a.population - mass) < 0.000000001 * mass && s.n <= PARTICLES { 0 } else { 4 }
+}
+
+priv fn gesture(mut s: FastSim, mut a: Colony, ev: ui.engine.HostEvent) -> bool {
+    if ev.kind == ui.engine.EV_UP || ev.kind == ui.engine.EV_BLUR {
+        let moved = a.pan && ev.kind == ui.engine.EV_UP
+        if moved {
+            if a.population > s.n.to_f64() { refine(mut s, mut a, false) }
+            explore(mut s, mut a)
+        }
+        a.held = false
+        a.pan = false
+        return moved
+    }
+    if ev.kind == ui.engine.EV_MOVE || ev.kind == ui.engine.EV_DOWN {
+        let x = ev.a.to_f64() / 8.0 - 952.0
+        let y = ev.b.to_f64() / 8.0 - 660.0
+        if a.pan {
+            a.cx += (a.mx - x) / a.zoom
+            a.cy += (a.my - y) / a.zoom
+            a.auto_fit = false
+        }
+        a.mx = x
+        a.my = y
+        if ev.kind == ui.engine.EV_DOWN && std.f64.abs(x) < 920.0 && std.f64.abs(y) < 560.0 {
+            a.pan = (ev.mods & 0x30001u32) != 0u32
+            a.held = !a.pan
+        }
+        return a.pan || a.held
+    }
+    if ev.kind == ui.engine.EV_SCROLL && std.f64.abs(a.mx) < 920.0 && std.f64.abs(a.my) < 560.0 {
+        zoom_at(mut s, mut a, 1.0 + std.num.clamp(ev.b.to_f64() / 3200.0, -0.18, 0.22))
+        return true
+    }
+    false
+}
+
+// Discover another seed pocket only when a pan ends in empty space.
+// Its coordinates determine the strains, so no dense background is allocated.
+priv fn explore(mut s: FastSim, mut a: Colony) {
+    for i in 0..s.n {
+        if std.f64.abs(s.xs[i] - a.cx) * a.zoom < 920.0 && std.f64.abs(s.ys[i] - a.cy) * a.zoom < 560.0 { return }
+    }
+    if s.n + 3 > PARTICLES { pack(mut s, mut a, false) }
+    if s.n + 3 > PARTICLES { return }
+    let seed = cell_key(floor_cell(a.cx), floor_cell(a.cy)).wrapping_mul(MIX)
+    for k in 0..3 {
+        let i = s.n
+        let theta = 2.0943951 * k.to_f64() + (seed % 32).to_f64()
+        s.xs[i] = a.cx + std.f64.cos(theta)
+        s.ys[i] = a.cy + std.f64.sin(theta)
+        s.vxs[i] = 0.0
+        s.vys[i] = 0.0
+        s.kinds[i] = if k == 0 { PLANT } else if k == 1 { GRAZER } else { HUNTER }
+        s.life[i] = newborn(i, (seed >> (8 * k)) & 255)
+        a.groups[i] = unit(s.tick + 40 + k * 11)
+        s.n += 1
+        a.population += 1.0
+    }
+    scatter(mut s)
+}
+
+test "colony starts with three cells and expands beyond its original slots" {
+    let a = colony()
+    let s = seeded(32, BALL_R, 0)
+    founders(mut s, mut a)
+    assert s.n == 3 && a.population == 3.0
+    for _i in 0..90 { grow(mut s, mut a) }
+    assert s.n == 6 && a.population == 6.0
+    a.cx = 300.0
+    explore(mut s, mut a)
+    explore(mut s, mut a)
+    assert s.n == 9
+}
+
+test "colony combines momentum and translates archived daughters together" {
+    let a = colony()
+    let s = seeded(8, BALL_R, 0)
+    founders(mut s, mut a)
+    for i in 0..3 {
+        s.xs[i] = 0.2 * i.to_f64()
+        s.ys[i] = 0.0
+        s.vxs[i] = 0.01 * i.to_f64()
+    }
+    pack(mut s, mut a, true)
+    assert s.n == 1 && a.groups[0].mass == 3.0
+    assert std.f64.abs(s.vxs[0] - 0.005) < 0.000001
+    s.xs[0] += 1.0
+    unfold(mut s, mut a)
+    assert s.n == 3 && a.level == 0
+    let x = s.xs[0] + s.xs[1] + s.xs[2]
+    assert std.f64.abs(x - 6.6) < 0.000001
+    assert std.f64.abs(s.vxs[0] + s.vxs[1] + s.vxs[2] - 0.03) < 0.000001
+}
+
+test "colony zoom anchors the pointer and pull changes motion" {
+    let a = colony()
+    let s = seeded(8, BALL_R, 0)
+    founders(mut s, mut a)
+    a.mx = 88.0
+    zoom_at(mut s, mut a, 0.75)
+    assert std.f64.abs(a.cx + a.mx / a.zoom - 1.0) < 0.000001
+    let old = s.vxs[0]
+    pull(mut s, a)
+    assert s.vxs[0] < old
+}
+
+test "colony reconstructs odd populations without losing a unit" {
+    let a = colony()
+    let s = seeded(16, BALL_R, 0)
+    founders(mut s, mut a)
+    s.n = 1
+    a.groups[0].mass = 9.0
+    a.population = 9.0
+    unfold(mut s, mut a)
+    assert s.n == 9
+    for i in 0..s.n { assert a.groups[i].mass == 1.0 }
+}
+
+test "colony pan release discovers only empty space and refreshes the paused view" {
+    let a = colony()
+    let s = seeded(32, BALL_R, 0)
+    founders(mut s, mut a)
+    let e = ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 65536u32, a: 7616, b: 5280, t_ns: 0u64 }
+    assert gesture(mut s, mut a, e)
+    e.kind = ui.engine.EV_MOVE
+    e.a = -18000
+    assert gesture(mut s, mut a, e)
+    e.kind = ui.engine.EV_UP
+    assert gesture(mut s, mut a, e)
+    assert !a.pan && s.n == 6
+    let (n, power) = estimate(1.0e30, 0)
+    assert n >= 1000 && n < 10000 && power == 27
+}
+
+test "colony recursive pack and split conserves population across levels" {
+    let a = colony()
+    let s = seeded(32, BALL_R, 0)
+    founders(mut s, mut a)
+    for i in 0..3 {
+        s.xs[i] = i.to_f64() * 0.57
+        s.ys[i] = 0.0
+    }
+    pack(mut s, mut a, true)
+    assert s.n == 2
+    pack(mut s, mut a, true)
+    assert s.n == 1 && a.level == 2
+    unfold(mut s, mut a)
+    assert s.n == 2 && a.level == 1
+    unfold(mut s, mut a)
+    assert s.n == 3 && a.level == 0
+    for i in 0..3 { assert a.groups[i].mass == 1.0 }
+}

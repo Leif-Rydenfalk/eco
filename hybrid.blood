@@ -17,6 +17,7 @@ priv struct Node {
 
 priv struct FastSim {
     n: u64
+    open_space: bool
     seed: u64
     rules: Recipe
     radius: f64
@@ -88,6 +89,7 @@ priv fn seeded(n: u64, radius: f64, seed: u64) -> FastSim {
     while cap < 8 * n { cap *= 2 }
     let s = FastSim {
         n: n
+        open_space: false
         seed: seed
         rules: recipe(seed)
         radius: radius
@@ -207,7 +209,7 @@ priv fn pressure(mut s: FastSim) {
             let x = s.hh * a.x.to_f64() / s.radius
             let y = s.hh * a.y.to_f64() / s.radius
             let (u, v) = current(s.rules.flow, x, y, s.tick.to_f64() * 0.002)
-            let edge = 0.012 * std.num.max(0.0, x * x + y * y - 0.96)
+            let edge = if s.open_space { 0.0 } else { 0.012 * std.num.max(0.0, x * x + y * y - 0.96) }
             let drag = s.rules.drag
             let mass = std.num.max(a.mass, 0.05)
             s.nodes[j].du = a.du / mass + drag * (s.rules.tide * u - a.u) - edge * x

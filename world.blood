@@ -41,7 +41,7 @@ priv fn canvas() -> Canvas {
     let pixels = Vec.filled<u8>(FB_W * FB_H * 4, 0)
     for i in 0..(FB_W * FB_H) { pixels[4 * i + 3] = 255 }
     let outlines: Vec<Vec<Dot>> = []
-    for r in 0..15 { outlines.push(circle(r.to_i64())) }
+    for r in 0..61 { outlines.push(circle(r.to_i64())) }
     Canvas {
         pixels: move pixels
         dirty: Vec.with_capacity<u64>(360000)
@@ -70,6 +70,10 @@ priv fn ring_radius(role: u64, l: Life, dense: bool) -> u64 {
 }
 
 priv fn render_frame(s: FastSim, mut c: Canvas, grid: bool) {
+    project(s, mut c, grid, 11.2, 0.0, 0.0)
+}
+
+priv fn project(s: FastSim, mut c: Canvas, grid: bool, scale: f64, cx: f64, cy: f64) {
     for i in 0..c.dirty.len() {
         let p = c.dirty[i]
         c.pixels[p] = 0
@@ -77,19 +81,24 @@ priv fn render_frame(s: FastSim, mut c: Canvas, grid: bool) {
         c.pixels[p + 2] = 0
     }
     c.dirty.clear()
-    let scale = FB_H.to_f64() / (2.0 * HALF_Y)
     for i in 0..s.n {
-        let x = (s.xs[i] * scale + 920.5).to_i64()
-        let y = (s.ys[i] * scale + 560.5).to_i64()
+        let x = ((s.xs[i] - cx) * scale + 920.5).to_i64()
+        let y = ((s.ys[i] - cy) * scale + 560.5).to_i64()
+        if x < -60 || x > 1900 || y < -60 || y > 1180 { continue }
         let color = c.palette[s.kinds[i]]
         let radius = ring_radius(s.kinds[i], s.life[i], s.n > 4000)
+        if s.open_space {
+            let size = body_size(s.kinds[i], s.life[i])
+            let age = std.num.min(1.0, s.life[i].age.to_f64() / 56.0)
+            radius = std.num.clamp((scale * (0.085 + size * 0.15) * (0.74 + age * 0.26) + 0.5).to_u64(), 2, 60)
+        }
         ring(mut c.pixels, mut c.dirty, c.outlines[radius], x, y, color)
     }
     if grid {
         for j in 0..s.nodes.len() {
             let a = s.nodes[j]
-            let x = (a.x.to_f64() * s.hh * scale + 920.5).to_i64()
-            let y = (a.y.to_f64() * s.hh * scale + 560.5).to_i64()
+            let x = ((a.x.to_f64() * s.hh - cx) * scale + 920.5).to_i64()
+            let y = ((a.y.to_f64() * s.hh - cy) * scale + 560.5).to_i64()
             let color: u64 = if a.mass > 4.0 { 0xff7048 } else { 0xffffff }
             ring(mut c.pixels, mut c.dirty, c.outlines[2], x, y, color)
         }
@@ -101,10 +110,16 @@ priv fn render_frame(s: FastSim, mut c: Canvas, grid: bool) {
 // ---------------------------------------------------------------------------
 
 @derive(Eq, Show, Copy)
-pub enum Msg { Quit, Pause, Reset, Snap, Step, Stir, Grid, Blend, Count, Evolve, Wave }
+pub enum Msg { Quit, Pause, Reset, Snap, Step, Stir, Grid, Blend, Count, Evolve, Wave, Home, Grow }
 
 @derive(Copy)
 priv struct UiState {
+    growing: bool
+    home: bool
+    population: u64
+    decades: u64
+    level: u64
+    active: u64
     img: ui.ImageId
     paused: bool
     resetting: bool
@@ -133,6 +148,8 @@ priv fn draw_app(s: UiState, mut v: ui.View<Msg>) {
             v.text("title", "eco   /   seed ${s.seed}", ui.StyleId.none())
             v.button("evolve", "New world", Msg.Evolve)
             v.button("wave", "Flow ${s.seed % 25}", Msg.Wave)
+            v.button("grow", if s.growing { "Dish" } else { "Grow" }, Msg.Grow)
+            if s.growing { v.button("home", "Fit", Msg.Home) }
             v.text("events", "${s.meals} meals   ${s.births} offspring   ${s.fights} fights   ${s.bonds} bonds", ui.StyleId.none())
         }
         v.image("water", ui.Size { w: 920.0, h: 560.0 }, s.img)
@@ -140,7 +157,7 @@ priv fn draw_app(s: UiState, mut v: ui.View<Msg>) {
             v.button("pause", if s.paused { "Resume" } else { "Pause" }, Msg.Pause)
             v.button("step", "Step", Msg.Step)
             v.button("stir", "Stir", Msg.Stir)
-            v.button("count", if s.dense { "2,500" } else { "10,000" }, Msg.Count)
+            if !s.growing { v.button("count", if s.dense { "2,500" } else { "10,000" }, Msg.Count) }
             v.button("grid", if s.grid { "Hide grid" } else { "Show grid" }, Msg.Grid)
             v.button("blend", if s.pic { "Use FLIP 94%" } else { "Use PIC" }, Msg.Blend)
             v.button("reset", "Reset", Msg.Reset)
@@ -150,6 +167,10 @@ priv fn draw_app(s: UiState, mut v: ui.View<Msg>) {
             let mode = if s.pic { "PIC" } else { "94% FLIP / 6% PIC" }
             let count = if s.dense { "10,000" } else { "2,500" }
             let stats = "$count particles     ·     $mode     ·     Frame ${s.frames}     ·     ${s.rate_per_s} steps/s     ·     ${s.cells} active nodes"
+            if s.growing {
+                let pop = if s.decades == 0 { "${s.population}" } else { "~${s.population}e${s.decades}" }
+                stats = "$pop units   ·   ${s.active} rings   ·   level ${s.level}   ·   ${s.rate_per_s} steps/s     Drag to pull   /   Right-drag to pan   /   Scroll to zoom"
+            }
             v.text("stats", stats, ui.StyleId.none())
         }
     }
@@ -163,6 +184,11 @@ priv fn on_app(mut s: UiState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmd
         .Step => {
             s.paused = true
             s.single = true
+        }
+        .Home => s.home = true
+        .Grow => {
+            s.growing = !s.growing
+            s.resetting = true
         }
         .Count => {
             s.dense = !s.dense
@@ -255,6 +281,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.En
                 if args[i] == "--particles" && i + 1 < args.len() { nn = std.num.parse_u64(args[i + 1]) ?? nn }
                 if args[i] == "--steps" && i + 1 < args.len() { ss = std.num.parse_u64(args[i + 1]) ?? ss }
             }
+            if args.contains("--grow") { return grow_bench(ss, seed)? }
             return bench(nn, ss, seed)?
         }
         if args.contains("--selfie") {
@@ -270,12 +297,20 @@ priv fn run_window(stop_after: bool, stop_frames: u64, dense: bool, seed: u64) -
     let sh = ui.Window.open(960.0, 736.0, "eco", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
     if !sh.is_open() { return 2 }
     defer sh.close()
-    let sim = seeded(if dense { PARTICLES } else { 2500 }, BALL_R, seed)
+    let sim = seeded(PARTICLES, BALL_R, seed)
+    let a = colony()
+    if !dense { founders(mut sim, mut a) }
     let c = canvas()
-    render_frame(sim, mut c, false)
+    if dense { render_frame(sim, mut c, false) } else { project(sim, mut c, false, a.zoom, a.cx, a.cy) }
     let img = sh.upload_image(c.pixels.view_of(), FB_W, FB_H)
     if img.is_none() { return 2 }
     let app = UiState {
+        growing: !dense
+        home: false
+        decades: 0
+        population: 3
+        level: 0
+        active: sim.n
         img: img
         paused: false
         resetting: false
@@ -310,9 +345,23 @@ priv fn run_window(stop_after: bool, stop_frames: u64, dense: bool, seed: u64) -
         let old_grid = app.grid
         let still_open = sh.poll_inputs_with(6u64, mut into, mut w, mut app, text, draw_app, on_app)
         let replaced = app.resetting || old_grid != app.grid || app.single || !app.paused || app.stir
+        for i in 0..32 {
+            if !app.resetting && app.growing && gesture(mut sim, mut a, into[i]) { replaced = true }
+            into[i] = empty_ev
+        }
+        if app.home {
+            a.auto_fit = true
+            a.cx = 0.0
+            a.cy = 0.0
+            a.zoom = 11.2
+            app.home = false
+            replaced = true
+        }
         if still_open && app.resetting {
             app.resetting = false
-            sim = seeded(if app.dense { PARTICLES } else { 2500 }, BALL_R, app.seed)
+            sim = seeded(if app.dense || app.growing { PARTICLES } else { 2500 }, BALL_R, app.seed)
+            a = colony()
+            if app.growing { founders(mut sim, mut a) }
             app.frames = 0
             app.steps = 0
             last_steps = 0
@@ -332,21 +381,31 @@ priv fn run_window(stop_after: bool, stop_frames: u64, dense: bool, seed: u64) -
             }
             scatter(mut sim)
         }
+        if app.growing && a.held && !app.paused { pull(mut sim, a) }
         if still_open && (!app.paused || app.single) {
             let count = if app.single { 1 } else { SUBSTEPS }
             app.single = false
-            for _s in 0..count { fast_step(mut sim) }
+            for _s in 0..count {
+                if app.growing { grow(mut sim, mut a) } else { fast_step(mut sim) }
+            }
             app.frames += 1
             app.steps += count
         }
         if still_open && replaced {
-            render_frame(sim, mut c, app.grid)
+            if app.growing {
+                project(sim, mut c, app.grid, a.zoom, a.cx, a.cy)
+                let (total, exponent) = estimate(a.population, a.decades)
+                app.population = total
+                app.decades = exponent
+                app.active = sim.n
+                app.level = a.level
+            } else { render_frame(sim, mut c, app.grid) }
             let next_img = sh.replace_image(app.img, c.pixels.view_of(), FB_W, FB_H)
             if next_img.is_none() { return 2 }
             app.img = next_img
             app.cells = sim.nodes.len()
             app.meals = sim.meals
-            app.births = sim.offspring
+            app.births = if app.growing { sim.births } else { sim.offspring }
             app.fights = sim.fights
             app.bonds = sim.bonds
             w.invalidate()

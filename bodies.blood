@@ -90,7 +90,7 @@ priv fn forage(mut s: FastSim, mouth: u64, core: u64) {
     if s.life[core].health <= 0.0 || j == mouth || !edible(s.kinds[core], s.kinds[j]) || s.life[j].age <= 15 { return }
     let a = s.life[core]
     if s.life[j].family == a.family && animal(s.kinds[j]) { return }
-    let reach = if l.organ == JAW { 0.54 } else { 0.44 }
+    let reach = if s.open_space { if l.organ == JAW { 0.69 } else { 0.57 } } else if l.organ == JAW { 0.54 } else { 0.44 }
     if l.distance < reach && a.energy < 1.15 && a.gut < 0.32 && a.cooldown == 0 {
         bite(mut s, core, mouth, j)
         s.life[core].cooldown = 12

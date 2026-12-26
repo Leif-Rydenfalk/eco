@@ -37,7 +37,12 @@ priv fn neighbors(mut s: FastSim) {
             let i = a.first
             while i < s.n {
                 let j = if k == 0 { s.next[i] } else { other }
+                // A pointer can compress a whole colony into one bucket.
+                // Limit candidates per half-plane bucket in the open world.
+                let scanned: u64 = 0
                 while j < s.n {
+                    if s.open_space && scanned >= 12 { break }
+                    scanned += 1
                     let dx = s.xs[j] - s.xs[i]
                     let dy = s.ys[j] - s.ys[i]
                     let r2 = dx * dx + dy * dy
@@ -69,8 +74,12 @@ priv fn forces(mut s: FastSim) {
         let w = 1.0 - p.q
         let compression = std.num.max(0.0, s.rho[i] + s.rho[j] - 6.4)
         let contact = std.num.max(0.0, std.num.max(0.35, 0.32 * (s.sizes[i] + s.sizes[j])) - p.q)
+        let linked = s.life[i].parent == j || s.life[j].parent == i
+        if s.open_space && !linked {
+            contact = std.num.max(contact, 0.58 - p.q)
+        }
         let cohesion = if s.kinds[i] == s.kinds[j] { s.rules.cohesion * w } else { 0.0 }
-        let push = (cohesion - 0.004 * compression * w * w - 0.080 * contact) / p.q
+        let push = (cohesion - 0.004 * compression * w * w - (if s.open_space && !linked { 0.15 } else { 0.080 }) * contact) / p.q
         let damp = s.rules.viscosity * w * w
         let fx = dx * push + (s.vxs[j] - s.vxs[i]) * damp
         let fy = dy * push + (s.vys[j] - s.vys[i]) * damp
